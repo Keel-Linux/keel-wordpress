@@ -1,9 +1,8 @@
 Blog:       https://[$ipaddr6]
-Admin:      https://[$ipaddr6]/wp-admin/
-Webmin:     https://[$ipaddr6]:12321
+Blog admin: https://[$ipaddr6]/wp-admin/
+Admin:      the access network: confconsole, Instance, Admin access
 SSH/SFTP:   root@$ipaddr6 (port 22)
 
 Blog:       https://$ipaddr
-Admin:      https://$ipaddr/wp-admin/
-Webmin:     https://$ipaddr:12321
+Blog admin: https://$ipaddr/wp-admin/
 SSH/SFTP:   root@$ipaddr (port 22)
