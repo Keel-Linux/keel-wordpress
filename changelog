@@ -1,3 +1,15 @@
+keel-wordpress-19.0 (25) keel; urgency=medium
+
+  * The replica of a cloud pair refuses a media upload before WordPress
+    writes the file (keel-wordpress#52). Before, the upload got HTTP 400
+    from the read-only database, but the file was already in
+    wp-content/uploads, a replicated path, so the replica held files
+    that are not the primary's. The must-use plugin keel-replica.php
+    sets the error of the upload in wp_handle_upload_prefilter and
+    wp_handle_sideload_prefilter when the database is read only.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 15:00:00 +0000
+
 keel-wordpress-19.0 (24) keel; urgency=medium
 
   * Webmin answers only on the access network of the administrators

@@ -274,3 +274,16 @@ PY
     grep -qF "defined('ABSPATH') || exit;" "$f"
 }
 
+# keel-wordpress#52: an upload sent to the replica got HTTP 400 from its
+# read-only database, but WordPress had already moved the file into
+# wp-content/uploads, a replicated path: the replica held files that are
+# not the primary's. The upload is now refused before the file is moved.
+@test "recipe: the replica refuses an upload before the file is written" {
+    f="$REPO/overlay/usr/share/keel-wordpress/mu-plugins/keel-replica.php"
+    grep -qF "add_filter('wp_handle_upload_prefilter', 'keel_replica_refuse_upload');" "$f"
+    grep -qF "add_filter('wp_handle_sideload_prefilter', 'keel_replica_refuse_upload');" "$f"
+    grep -qF "\$file['error'] = KEEL_REPLICA_UPLOAD_MESSAGE;" "$f"
+    # the prefilter asks the same read-only question first
+    awk '/^function keel_replica_refuse_upload/,/^}/' "$f" | grep -qF 'keel_replica_read_only()'
+}
+

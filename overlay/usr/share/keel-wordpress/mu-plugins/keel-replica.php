@@ -8,7 +8,7 @@
  * says that this node is the replica, and a login is refused with that
  * message once the password is checked. On the primary and on a node of
  * the simple mode the database is writable, and nothing changes.
- * Version: 1
+ * Version: 2
  * License: GPL-2.0-or-later
  */
 
@@ -43,3 +43,22 @@ add_filter('authenticate', function ($user) {
     }
     return new WP_Error('keel_replica', esc_html(KEEL_REPLICA_MESSAGE));
 }, 100);
+
+const KEEL_REPLICA_UPLOAD_MESSAGE = 'This node is the replica of a cloud pair. Its database is read only, so an upload cannot be recorded here. Upload on the primary node.';
+
+/**
+ * keel-wordpress#52: WordPress moved an upload into wp-content/uploads before
+ * its read-only database refused the row, so the replica held files that are
+ * not the primary's (wp-content/uploads is a replicated path). On the
+ * replica the upload is refused before the file is written.
+ */
+function keel_replica_refuse_upload($file)
+{
+    if (keel_replica_read_only()) {
+        $file['error'] = KEEL_REPLICA_UPLOAD_MESSAGE;
+    }
+    return $file;
+}
+
+add_filter('wp_handle_upload_prefilter', 'keel_replica_refuse_upload');
+add_filter('wp_handle_sideload_prefilter', 'keel_replica_refuse_upload');
