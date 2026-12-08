@@ -26,12 +26,13 @@ rules() {
     [[ "$(basename "$RULES")" == *-before.conf ]]
 }
 
-@test "waf: four rules, ids 10101 to 10104 (Keel's local ids are 10000 to 10199), nolog" {
-    [ "$(rules | grep -c 'id:')" = 4 ]
+@test "waf: five rules, ids 10101 to 10105 (Keel's local ids are 10000 to 10199), nolog" {
+    [ "$(rules | grep -c 'id:')" = 5 ]
     rules | grep -qF 'id:10101,phase:1,pass,nolog,t:none,chain'
     rules | grep -qF 'id:10102,phase:1,pass,nolog,t:none,chain'
     rules | grep -qF 'id:10103,phase:2,pass,nolog,t:none,t:normalisePath,chain'
     rules | grep -qF 'id:10104,phase:2,pass,nolog,t:none,t:normalisePath,chain'
+    rules | grep -qF 'id:10105,phase:1,pass,nolog,t:none,chain'
 }
 
 # keel-overlay-coraza 0.1.4 refuses a JSON body of more than 256 KiB
@@ -90,6 +91,23 @@ rules() {
     for bad in 'example.org/x' 'a b' 'example.org:443:1' '[2001:db8::1' 'user@example.org'; do
         if printf '%s\n' "$bad" | grep -qP "$re"; then echo "taken: $bad"; return 1; fi
     done
+}
+
+# wp.apiFetch sends DELETE, PUT and PATCH as a POST with
+# X-HTTP-Method-Override, and rule 920450 refused that header: the update of
+# an existing post and "Move to trash" answered 403 (BR1, 2026-12-08, image
+# 19.0-24). Measured with the rule in place: the update, the delete of a
+# post and the delete of a media item through the REST API answered 200.
+@test "waf: a POST to /wp-json/ with a method override takes that one header off the restricted list" {
+    rules | grep -qF 'SecRule REQUEST_METHOD "@streq POST"'
+    rules | grep -qF 'SecRule REQUEST_HEADERS:X-HTTP-Method-Override "@rx ^(?:PUT|PATCH|DELETE)$"'
+    list=$(rules | sed -n "s/.*setvar:'tx.restricted_headers_basic=\\([^']*\\)'.*/\\1/p")
+    [ -n "$list" ]
+    [[ "$list" != *x-http-method-override* ]]
+    for h in content-encoding proxy lock-token content-range if x-http-method x-method-override x-middleware-subrequest expect; do
+        [[ " $list " == *" /$h/ "* ]] || { echo "missing: $h"; return 1; }
+    done
+    [ "$(rules | grep -c 'restricted_headers')" = 1 ]
 }
 
 @test "waf: the file says why, and that the JSON body processor of Coraza is needed" {

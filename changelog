@@ -1,3 +1,20 @@
+keel-wordpress-19.0 (26) keel; urgency=medium
+
+  * Behind Coraza, the block editor can save an existing post and move a
+    post to the trash again. The editor saves an existing post with PUT
+    (core-data) and deletes with DELETE, and wp.apiFetch sends both as a
+    POST with the header X-HTTP-Method-Override. The Core Rule Set refused
+    that header by policy (rule 920450): the update and the delete
+    answered 403. Rule 10105 of keel-wordpress-before.conf takes that one
+    header off the restricted list for a POST to /wp-json/ with PUT, PATCH
+    or DELETE as the override, and for nothing else.
+  * A new build with the Keel packages of the image round of 2026-12-08 in
+    the suite trixie: keel 0.23.162, keel-web 0.4.5, confconsole
+    2.2.3+keel29, keel-overlay-anubis 0.1.2 and keel-overlay-crowdsec
+    0.1.2.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Tue, 08 Dec 2026 18:00:00 +0000
+
 keel-wordpress-19.0 (25) keel; urgency=medium
 
   * The replica of a cloud pair refuses a media upload before WordPress

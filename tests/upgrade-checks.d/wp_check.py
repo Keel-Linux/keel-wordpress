@@ -45,6 +45,14 @@ if post.get("link"):
     p = urllib.parse.urlparse(post["link"])
     s, h, d = c.req("GET", p.path + ("?" + p.query if p.query else ""))
     result(s == 200 and text.encode() in d, "post-read-back", s)
+if post.get("id"):
+    # the block editor saves an existing post as core-data does: PUT through
+    # wp.apiFetch, which sends it as a POST with X-HTTP-Method-Override
+    body = json.dumps({"title": "Upgrade test, updated"}).encode()
+    s, h, d = c.req("POST", f"/wp-json/wp/v2/posts/{post['id']}", body,
+                    {"Content-Type": "application/json", "X-WP-Nonce": rest,
+                     "X-HTTP-Method-Override": "PUT"})
+    result(s == 200 and b"Upgrade test, updated" in d, "post-update", s)
 blob = os.urandom(1024 * 1024)
 body, ct = multipart([("name", b"ut.bin"), ("action", b"upload-attachment"), ("_wpnonce", up.encode())],
                      [("async-upload", "ut.txt", "text/plain", blob.hex().encode())])
@@ -60,5 +68,9 @@ if data.get("url"):
            "media-served", s)
 for kind, item in (("posts", post.get("id")), ("media", data.get("id"))):
     if item:
-        s, h, d = c.req("DELETE", f"/wp-json/wp/v2/{kind}/{item}?force=true", None, {"X-WP-Nonce": rest})
+        # a POST with X-HTTP-Method-Override, as the block editor sends it
+        # (wp.apiFetch): Coraza refuses the method DELETE by policy (rule
+        # 911100), and rule 10105 lets the override header through
+        s, h, d = c.req("POST", f"/wp-json/wp/v2/{kind}/{item}?force=true", b"",
+                        {"X-WP-Nonce": rest, "X-HTTP-Method-Override": "DELETE"})
         result(s == 200, f"{kind}-delete", s)
