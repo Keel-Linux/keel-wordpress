@@ -1,0 +1,18 @@
+keel-wordpress (0.1.0) trixie; urgency=medium
+
+  * First version (handbook decision 0109, Keel-Linux/keel-wordpress#59).
+    The runtime files of the appliance come from this package, not from
+    the overlay of the image, so "apt upgrade" brings a fix to a running
+    node: keel-wp and keel-wordpress-update in /usr/bin and /usr/sbin
+    (with the TurnKey names), update-helper.py, the units of the core
+    updates, the must-use plugins, the nginx routes, the Coraza rules
+    (with rule 10105), the cron job and the appliance manifest.
+  * The nginx routes, the Coraza rules and the cron job are links in /etc
+    to files in /usr/share/keel-wordpress, not conffiles.
+  * The postinst moves the copies of an older image in /usr/local and
+    /etc/systemd/system that no package owns to
+    /var/backups/keel-wordpress, links the must-use plugins, runs
+    "keel-wordpress-update --setup" on a configured node, and reloads
+    nginx after nginx -t, then runs the recheck of the Coraza overlay.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 16 Dec 2026 17:00:00 +0000

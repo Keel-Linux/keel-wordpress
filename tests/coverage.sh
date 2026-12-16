@@ -25,7 +25,7 @@ done
 report="${COVERAGE_DIR:-$(mktemp -d)}"
 # The include pattern is the whitelist, so no exclude pattern is needed; an
 # exclude of /tests/ would drop tests/lib/boot-test-lib.sh with it.
-kcov --include-pattern=/lib/wordpress.sh,/firstboot.d/40wordpress,/overlay/usr/local/bin/keel-wp,/overlay/usr/local/sbin/keel-wordpress-update,/tests/lib/boot-test-lib.sh,/bin/keel-project-packages,/bin/keel-wordpress-image-check \
+kcov --include-pattern=/lib/wordpress.sh,/firstboot.d/40wordpress,/packages/keel-wordpress/bin/keel-wp,/packages/keel-wordpress/sbin/keel-wordpress-update,/packages/keel-wordpress/lib/maintainer,/tests/lib/boot-test-lib.sh,/bin/keel-project-packages,/bin/keel-wordpress-image-check \
     "$report" bats "$here"
 
 json="$(find "$report" -mindepth 2 -maxdepth 2 -name coverage.json -not -path "*/kcov-merged/*" | head -1)"

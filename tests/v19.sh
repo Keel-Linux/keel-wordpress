@@ -51,7 +51,7 @@ python3 -c 'import json,sys; assert isinstance(json.load(open(sys.argv[1])), lis
     "$work/update.json"
 test "$(keel-wp core version)" = "$before"
 keel-wp core verify-checksums
-if runuser -u www-data -- /usr/local/sbin/keel-wordpress-update; then
+if runuser -u www-data -- /usr/sbin/keel-wordpress-update; then
     echo 'non-root WordPress updater unexpectedly succeeded' >&2
     exit 1
 fi
@@ -65,13 +65,13 @@ fi
 # against a second command substitution: a command substitution in test's
 # arguments does not trip errexit, so comparing two of them passes as
 # test "" = "" when wp-cli is broken and both sides are empty.
-test -L /usr/local/bin/turnkey-wp
-test "$(readlink /usr/local/bin/turnkey-wp)" = keel-wp
+test -L /usr/bin/turnkey-wp
+test "$(readlink /usr/bin/turnkey-wp)" = keel-wp
 test "$(turnkey-wp core version)" = "$before"
 test "$(turnkey-wp option get siteurl)" = https://localhost
-test -L /usr/local/sbin/turnkey-wordpress-update
-test "$(readlink /usr/local/sbin/turnkey-wordpress-update)" = keel-wordpress-update
-if runuser -u www-data -- /usr/local/sbin/turnkey-wordpress-update; then
+test -L /usr/sbin/turnkey-wordpress-update
+test "$(readlink /usr/sbin/turnkey-wordpress-update)" = keel-wordpress-update
+if runuser -u www-data -- /usr/sbin/turnkey-wordpress-update; then
     echo 'non-root WordPress updater unexpectedly succeeded under the compatibility name' >&2
     exit 1
 fi

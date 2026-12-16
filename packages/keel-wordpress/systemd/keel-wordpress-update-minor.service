@@ -5,13 +5,14 @@
 # is never automatic. On a replica it does nothing.
 [Unit]
 Description=Keel: the latest maintenance and security release of the installed WordPress branch
+Documentation=man:keel-wordpress-update(8)
 After=mariadb.service network-online.target
 Wants=network-online.target
 ConditionPathExists=/var/www/.keel-wordpress-ready
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/keel-wordpress-update --minor
+ExecStart=/usr/sbin/keel-wordpress-update --minor
 TimeoutStartSec=90min
 # The trap of a stopped run puts files back or holds the update, and
 # mails root: room for it before systemd kills the rest.

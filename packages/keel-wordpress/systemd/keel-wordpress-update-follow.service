@@ -5,13 +5,14 @@
 # --follow, decision 0107 of the handbook). On the primary it does nothing.
 [Unit]
 Description=Keel: the replica takes the WordPress core version of the primary
+Documentation=man:keel-wordpress-update(8)
 After=mariadb.service network-online.target
 Wants=network-online.target
 ConditionPathExists=/var/www/.keel-wordpress-ready
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/keel-wordpress-update --follow
+ExecStart=/usr/sbin/keel-wordpress-update --follow
 TimeoutStartSec=45min
 # The trap of a stopped run puts files back or holds the update, and
 # mails root: room for it before systemd kills the rest.

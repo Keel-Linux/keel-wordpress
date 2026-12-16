@@ -602,8 +602,10 @@ setup() {
     install -d -o root -g root -m 0700 "$WORK"
     [ -e "$CRON_LOCK" ] || install -m 0644 /dev/null "$CRON_LOCK"
     install -d -o root -g root -m 0755 "$WPROOT/wp-content/mu-plugins"
+    # A link, not a copy: the package keel-wordpress ships the plugins, so
+    # an upgrade of the package changes them on the node.
     for name in "$MU_SOURCE"/*.php; do
-        install -m 0644 "$name" "$WPROOT/wp-content/mu-plugins/${name##*/}"
+        ln -sfn "$name" "$WPROOT/wp-content/mu-plugins/${name##*/}"
     done
     # WordPress keeps its own updates of plugins, themes and translations,
     # with the per item switches of wp-admin; only the core is Keel's.

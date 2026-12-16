@@ -1,0 +1,51 @@
+.TH KEEL-WORDPRESS-UPDATE 8 2026-12-16 keel-wordpress "Keel Linux"
+.SH NAME
+keel-wordpress-update, turnkey-wordpress-update \- update the WordPress core of a Keel node, as root
+.SH SYNOPSIS
+.B keel-wordpress-update
+.RI [ VERSION ]
+.br
+.B keel-wordpress-update
+.BR \-\-request | \-\-minor | \-\-follow | \-\-setup
+.SH DESCRIPTION
+.B keel-wordpress-update
+is the one executor of each core update of the WordPress appliance
+(handbook decision 0107). The core is owned by root. The command saves the
+database and the core files, downloads and verifies the new release, puts
+it in place, and puts the saved copy back if a step fails.
+.PP
+With no argument it updates to the latest release. A
+.I VERSION
+is accepted only if it is the latest release or the latest release of the
+installed branch.
+.SH OPTIONS
+.TP
+.B \-\-request
+Do the update that the Update button of wp-admin requested
+(keel-wordpress-update.service, started by keel-wordpress-update.path).
+.TP
+.B \-\-minor
+Install the latest release of the installed branch
+(keel-wordpress-update-minor.timer).
+.TP
+.B \-\-follow
+On the replica of a cloud pair, take the core version of the primary
+(keel-wordpress-update-follow.timer).
+.TP
+.B \-\-setup
+Prepare an existing node for this version of the appliance: the state
+directories, the must-use plugins, wp-config.php and the units. The
+postinst of the package runs it on a configured node.
+.PP
+.B turnkey-wordpress-update
+is a link to
+.BR keel-wordpress-update .
+.SH FILES
+.TP
+.I /var/lib/keel-wordpress/status.json
+The result of the last update, which wp-admin shows.
+.TP
+.I /var/lib/keel-wordpress/update.log
+The log of the last update.
+.SH SEE ALSO
+.BR keel-wp (1)

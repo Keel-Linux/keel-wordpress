@@ -7,13 +7,14 @@
 # /var/lib/keel-wordpress/status.json, which wp-admin shows.
 [Unit]
 Description=Keel: WordPress core update requested in wp-admin
+Documentation=man:keel-wordpress-update(8)
 After=mariadb.service network-online.target
 Wants=network-online.target
 ConditionPathExists=/var/www/.keel-wordpress-ready
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/keel-wordpress-update --request
+ExecStart=/usr/sbin/keel-wordpress-update --request
 TimeoutStartSec=90min
 # The trap of a stopped run puts files back or holds the update, and
 # mails root: room for it before systemd kills the rest.

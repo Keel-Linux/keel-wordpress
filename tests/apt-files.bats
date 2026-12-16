@@ -44,18 +44,18 @@ line() {
     # the backslash is the script's line continuation, matched literally
     # shellcheck disable=SC1003
     upgrade="$(line 'apt-get install -y --only-upgrade \')"
-    check="$(line '/usr/local/lib/keel-build/keel-project-packages inithooks confconsole keel')"
+    check="$(line '/usr/local/lib/keel-build/keel-project-packages inithooks confconsole keel keel-wordpress')"
     [ -n "$update" ] && [ -n "$upgrade" ] && [ -n "$check" ]
     [ "$update" -lt "$upgrade" ]
     [ "$upgrade" -lt "$check" ]
-    grep -qxF '    inithooks confconsole keel' "$MAIN"
+    grep -qxF '    inithooks confconsole keel keel-wordpress' "$MAIN"
 }
 
 @test "the check is copied into the tree before the conf scripts and leaves it before the image is packed" {
     grep -qF 'install -D -m 755 $(CURDIR)/bin/keel-project-packages $O/root.patched$(KEEL_BUILD_TOOLS)/keel-project-packages;' "$REPO/Makefile"
     grep -qxF 'root.patched/pre += $(_keel_root.patched/pre)' "$REPO/Makefile"
     local check remove lists
-    check="$(line '/usr/local/lib/keel-build/keel-project-packages inithooks confconsole keel')"
+    check="$(line '/usr/local/lib/keel-build/keel-project-packages inithooks confconsole keel keel-wordpress')"
     remove="$(line 'rm -rf /usr/local/lib/keel-build')"
     lists="$(line 'rm -rf /var/lib/apt/lists/*')"
     [ -n "$remove" ] && [ -n "$lists" ]

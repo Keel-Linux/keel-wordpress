@@ -11,7 +11,7 @@ bats_require_minimum_version 1.5.0
 
 setup() {
     REPO="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
-    MANIFEST="$REPO/overlay/usr/share/keel/appliances/wordpress.yaml"
+    MANIFEST="$REPO/packages/keel-wordpress/wordpress.yaml"
 }
 
 manifest() {

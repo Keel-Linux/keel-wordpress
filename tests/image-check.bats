@@ -21,12 +21,39 @@ setup() {
     ln -s /dev/null "$T/etc/systemd/system/mariadb-extra.socket"
     ln -s /usr/lib/systemd/system/php8.4-fpm.service \
         "$T/etc/systemd/system/multi-user.target.wants/php8.4-fpm.service"
-    printf 'Package: nginx\nStatus: install ok installed\n\nPackage: php8.4-fpm\nStatus: install ok installed\n\n' \
+    printf 'Package: nginx\nStatus: install ok installed\n\nPackage: php8.4-fpm\nStatus: install ok installed\n\nPackage: keel-wordpress\nStatus: install ok installed\n\n' \
         > "$T/var/lib/dpkg/status"
-    cp "$REPO/overlay/etc/nginx/keel-default.d/60-keel-wordpress.conf" "$T/etc/nginx/keel-default.d/"
-    cp "$REPO/overlay/etc/nginx/keel-front.d/60-keel-wordpress.conf" "$T/etc/nginx/keel-front.d/"
-    cp "$REPO/overlay/etc/cron.d/wordpress-cron" "$T/etc/cron.d/"
-    cp "$REPO/overlay/usr/share/keel/appliances/wordpress.yaml" "$T/usr/share/keel/appliances/"
+    # The files of the package keel-wordpress, laid out as its debian/rules
+    # and debian/keel-wordpress.links lay them out, and the links of the
+    # must-use plugins that conf.d/main makes (maintainer links).
+    P="$REPO/packages/keel-wordpress"
+    SHARE="$T/usr/share/keel-wordpress"
+    mkdir -p "$SHARE/nginx" "$SHARE/coraza" "$SHARE/cron" "$SHARE/mu-plugins" \
+        "$T/etc/nginx/keel-static.d" "$T/etc/coreruleset/plugins" \
+        "$T/var/www/wordpress/wp-content/mu-plugins" \
+        "$T/etc/systemd/system/paths.target.wants" "$T/etc/systemd/system/timers.target.wants"
+    for name in default front static; do
+        cp "$P/nginx/keel-$name.conf" "$SHARE/nginx/"
+        ln -s "/usr/share/keel-wordpress/nginx/keel-$name.conf" \
+            "$T/etc/nginx/keel-$name.d/60-keel-wordpress.conf"
+    done
+    cp "$P/coraza/keel-wordpress-before.conf" "$SHARE/coraza/"
+    ln -s /usr/share/keel-wordpress/coraza/keel-wordpress-before.conf \
+        "$T/etc/coreruleset/plugins/keel-wordpress-before.conf"
+    cp "$P/cron/wordpress-cron" "$SHARE/cron/"
+    ln -s /usr/share/keel-wordpress/cron/wordpress-cron "$T/etc/cron.d/wordpress-cron"
+    for plugin in "$P"/mu-plugins/*.php; do
+        cp "$plugin" "$SHARE/mu-plugins/"
+        ln -s "/usr/share/keel-wordpress/mu-plugins/${plugin##*/}" \
+            "$T/var/www/wordpress/wp-content/mu-plugins/${plugin##*/}"
+    done
+    ln -s /usr/lib/systemd/system/keel-wordpress-update.path \
+        "$T/etc/systemd/system/paths.target.wants/keel-wordpress-update.path"
+    for timer in minor follow; do
+        ln -s "/usr/lib/systemd/system/keel-wordpress-update-$timer.timer" \
+            "$T/etc/systemd/system/timers.target.wants/keel-wordpress-update-$timer.timer"
+    done
+    cp "$P/wordpress.yaml" "$T/usr/share/keel/appliances/"
     : > "$T/usr/share/keel/appliances/lnmp.yaml"
     : > "$T/var/www/wordpress/wp-includes/version.php"
     printf 'allow_url_fopen = On\n' > "$T/etc/php/8.4/fpm/php.ini"
@@ -110,7 +137,65 @@ setup() {
     rm "$T/etc/nginx/keel-front.d/60-keel-wordpress.conf"
     run "$CHECK"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"keel-front.d/60-keel-wordpress.conf is not in the image"* ]]
+    [[ "$output" == *"keel-front.d/60-keel-wordpress.conf is not a link to /usr/share/keel-wordpress/nginx/keel-front.conf"* ]]
+}
+
+# --- the package keel-wordpress (handbook decision 0109) ----------------------
+
+@test "keel-wordpress not installed fails the build" {
+    sed -i '/^Package: keel-wordpress$/,/^$/d' "$T/var/lib/dpkg/status"
+    run "$CHECK"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"keel-wordpress is not installed"* ]]
+}
+
+@test "a route that is a copy and not a link to the package fails the build" {
+    rm "$T/etc/nginx/keel-static.d/60-keel-wordpress.conf"
+    cp "$REPO/packages/keel-wordpress/nginx/keel-static.conf" \
+        "$T/etc/nginx/keel-static.d/60-keel-wordpress.conf"
+    run "$CHECK"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"/etc/nginx/keel-static.d/60-keel-wordpress.conf is not a link to /usr/share/keel-wordpress/nginx/keel-static.conf"* ]]
+}
+
+@test "a link whose target is not in the image fails the build" {
+    rm "$T/usr/share/keel-wordpress/coraza/keel-wordpress-before.conf"
+    run "$CHECK"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"/etc/coreruleset/plugins/keel-wordpress-before.conf is a link to /usr/share/keel-wordpress/coraza/keel-wordpress-before.conf, which is not in the image"* ]]
+}
+
+@test "a must-use plugin that is a copy fails the build" {
+    rm "$T/var/www/wordpress/wp-content/mu-plugins/keel-replica.php"
+    cp "$REPO/packages/keel-wordpress/mu-plugins/keel-replica.php" \
+        "$T/var/www/wordpress/wp-content/mu-plugins/"
+    run "$CHECK"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"mu-plugins/keel-replica.php is not a link"* ]]
+}
+
+@test "a timer of the core updates that is not enabled fails the build" {
+    rm "$T/etc/systemd/system/timers.target.wants/keel-wordpress-update-minor.timer"
+    run "$CHECK"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"keel-wordpress-update-minor.timer is not enabled"* ]]
+}
+
+@test "a copy of a command in /usr/local fails the build" {
+    mkdir -p "$T/usr/local/sbin"
+    ln -s keel-wordpress-update "$T/usr/local/sbin/turnkey-wordpress-update"
+    run "$CHECK"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"/usr/local/sbin/turnkey-wordpress-update is in the image"* ]]
+}
+
+@test "a cron job that is a regular file is still read" {
+    rm "$T/etc/cron.d/wordpress-cron"
+    echo '*/5 * * * * www-data /usr/bin/curl http://[::1]/wp-cron.php' > "$T/etc/cron.d/wordpress-cron"
+    run "$CHECK"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"wordpress-cron is not a link"* ]]
+    [[ "$output" == *"goes through the web server"* ]]
 }
 
 @test "the manifest of lnmp must be there: the chain is not complete without it" {
@@ -142,7 +227,7 @@ setup() {
 }
 
 @test "a cron job that goes through the web server fails the build" {
-    echo '*/5 * * * * www-data /usr/bin/curl http://[::1]/wp-cron.php' > "$T/etc/cron.d/wordpress-cron"
+    echo '*/5 * * * * www-data /usr/bin/curl http://[::1]/wp-cron.php' > "$T/usr/share/keel-wordpress/cron/wordpress-cron"
     run "$CHECK"
     [ "$status" -eq 1 ]
     [[ "$output" == *"wordpress-cron"* ]]

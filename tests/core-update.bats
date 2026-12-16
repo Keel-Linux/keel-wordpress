@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Unit tests of overlay/usr/local/sbin/keel-wordpress-update, the one root
+# Unit tests of packages/keel-wordpress/sbin/keel-wordpress-update, the one root
 # executor of every core update of this appliance (decision 0107 of the
 # handbook): the operator over SSH, the request of the Update button of
 # wp-admin, the daily timer of the maintenance releases, the replica that
@@ -19,7 +19,7 @@ bats_require_minimum_version 1.5.0
 
 setup() {
     REPO="$BATS_TEST_DIRNAME/.."
-    UPDATE="$REPO/overlay/usr/local/sbin/keel-wordpress-update"
+    UPDATE="$REPO/packages/keel-wordpress/sbin/keel-wordpress-update"
 
     S="$BATS_TEST_TMPDIR"
     CALLS="$S/calls"
@@ -228,7 +228,7 @@ EOF
     export KEEL_TEST_WPROOT="$WPROOT" KEEL_TEST_WP_USER="$WEB_USER"
     export KEEL_TEST_WP_CLI="$STUBS/wp" KEEL_TEST_STATE="$STATE"
     export KEEL_TEST_ROLE_FILE="$ROLE_FILE" KEEL_TEST_MU_SOURCE="$MU"
-    export KEEL_TEST_HELPER="$REPO/overlay/usr/lib/keel-wordpress/update-helper.py"
+    export KEEL_TEST_HELPER="$REPO/packages/keel-wordpress/lib/update-helper.py"
     export KEEL_TEST_QUIET_WAIT=20
 }
 
@@ -901,9 +901,13 @@ _request() {
     grep -q "^install -d -o root -g root -m 0700 $STATE/work\$" "$CALLS"
 }
 
-@test "--setup installs the must-use plugins of the image" {
+@test "--setup links the must-use plugins of the package" {
+    mkdir -p "$WPROOT/wp-content/mu-plugins"
+    echo '<?php // an old copy' > "$WPROOT/wp-content/mu-plugins/keel-replica.php"
     run "$UPDATE" --setup
     [ "$status" -eq 0 ]
+    [ "$(readlink "$WPROOT/wp-content/mu-plugins/keel-core-update.php")" = "$MU/keel-core-update.php" ]
+    [ "$(readlink "$WPROOT/wp-content/mu-plugins/keel-replica.php")" = "$MU/keel-replica.php" ]
     [ "$(cat "$WPROOT/wp-content/mu-plugins/keel-core-update.php")" = '<?php // a' ]
     [ "$(cat "$WPROOT/wp-content/mu-plugins/keel-replica.php")" = '<?php // b' ]
 }
@@ -1343,7 +1347,7 @@ _interrupt() {
     # quiet (600 s) + four steps of the web user (4 x 930 s) + download,
     # copy and restore
     for unit in keel-wordpress-update.service keel-wordpress-update-minor.service; do
-        grep -qx 'TimeoutStartSec=90min' "$REPO/overlay/etc/systemd/system/$unit"
+        grep -qx 'TimeoutStartSec=90min' "$REPO/packages/keel-wordpress/systemd/$unit"
     done
 }
 

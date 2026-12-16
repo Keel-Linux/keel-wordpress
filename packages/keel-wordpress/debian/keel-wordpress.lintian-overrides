@@ -1,0 +1,7 @@
+# /etc/cron.d/wordpress-cron is a link to /usr/share/keel-wordpress/cron/
+# wordpress-cron (0644, root), not a conffile, so that a fix of the job
+# arrives with an upgrade (handbook decision 0109). Lintian reads the mode
+# of the link itself. Debian's cron runs a job of /etc/cron.d through such
+# a link, and reads the changed target after an upgrade (tested on a
+# WordPress node, cron 3.0pl1-197, 2026-12-16).
+keel-wordpress: bad-permissions-for-etc-cron.d-script 0777 != 0644 [etc/cron.d/wordpress-cron]

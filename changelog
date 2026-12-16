@@ -1,3 +1,27 @@
+keel-wordpress-19.0 (33) keel; urgency=medium
+
+  * The runtime files of the appliance come from the new Debian package
+    keel-wordpress (packages/keel-wordpress, handbook decision 0109,
+    Keel-Linux/keel-wordpress#59), not from the overlay of the image. So
+    "apt upgrade" brings a fix to a running node. Before, a node of
+    19.0-22 kept the files of its image: it had no rule 10105 and no fix
+    of keel-wp (#55, #57).
+  * keel-wp and keel-wordpress-update are in /usr/bin and /usr/sbin, not
+    in /usr/local. The units of the core updates are in
+    /usr/lib/systemd/system. The nginx routes, the Coraza rules and the
+    cron job are links in /etc to /usr/share/keel-wordpress, not
+    conffiles. The must-use plugins are links to the files of the
+    package.
+  * plan/main installs keel-wordpress; conf.d/main links the must-use
+    plugins and checks keel-wordpress at the candidate of the Keel
+    archive. bin/keel-wordpress-image-check fails the build when the
+    package, a link or an enabled timer is missing, or when a copy of a
+    command is left in /usr/local.
+  * keel-wordpress-update --setup links the must-use plugins instead of
+    copying them.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Thu, 17 Dec 2026 12:00:00 +0000
+
 keel-wordpress-19.0 (32) keel; urgency=medium
 
   * keel-wordpress-update of revision 31 opened a copy of its standard

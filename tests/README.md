@@ -36,15 +36,25 @@ the spec.
   as `PATH` stubs that log every call, and a scratch `INITHOOKS_PATH` whose
   `lib` holds a symlink to each real file of the library, so kcov measures the
   file the appliance ships, and a stand-in for inithooks' `lib/console.sh`.
-- `wrappers.bats`: unit tests of the two operator commands this overlay
-  writes, `overlay/usr/local/bin/keel-wp` and
-  `overlay/usr/local/sbin/keel-wordpress-update`, and of the `turnkey-wp` and
-  `turnkey-wordpress-update` symlinks beside them (decision 0015 of the
-  handbook). `runuser`, `chown`, `install` and `id` are `PATH` stubs that log
-  every call, and wp-cli is a stub named by `WP_CLI`, so no test needs root, a
-  web server or a network. The compatibility names are run rather than
-  inspected, once through a copy of the overlay made with `cp -TdR`, which is
-  what `fab-apply-overlay` executes.
+- `wrappers.bats`: unit tests of the two operator commands of the package
+  keel-wordpress, `packages/keel-wordpress/bin/keel-wp` and
+  `packages/keel-wordpress/sbin/keel-wordpress-update`, and of the
+  `turnkey-wp` and `turnkey-wordpress-update` symlinks beside them (decision
+  0015 of the handbook). `runuser`, `chown`, `install` and `id` are `PATH`
+  stubs that log every call, and wp-cli is a stub named by `WP_CLI`, so no
+  test needs root, a web server or a network. The compatibility names are
+  run rather than inspected.
+- `maintainer.bats`: unit tests of `packages/keel-wordpress/lib/maintainer`,
+  which the postinst and the prerm of the package run as root on every node
+  (decision 0109 of the handbook): the copies of an older image moved to
+  `/var/backups/keel-wordpress`, the links of the must-use plugins, the setup
+  of a configured node and the reload of nginx. It runs against a scratch
+  root (`KEEL_TEST_ROOT`) with `dpkg-query`, `systemctl`, `nginx` and
+  `deb-systemd-invoke` as `PATH` stubs.
+- `package.bats`: the package keel-wordpress built with `dpkg-buildpackage`
+  and read back: its fields, its files, the links in `/etc`, no conffile, the
+  units and the maintainer scripts. The job "packages / build" runs it with
+  `KEEL_PACKAGE_TEST=1`; elsewhere it is skipped when debhelper is missing.
 - `project-packages.bats`: unit tests of `bin/keel-project-packages`, which
   `conf.d/main` runs at the end of the build. `dpkg-query` and `apt-cache` are
   `PATH` stubs that answer what apt prints on trixie.

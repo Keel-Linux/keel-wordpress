@@ -1,0 +1,22 @@
+#!/bin/sh
+# keel-wordpress: after a remove, the routes and the Coraza rules of
+# WordPress are gone from /etc; a running nginx is reloaded so that it
+# serves what is on the disk, and only when nginx -t accepts it.
+# deb-systemd-invoke asks policy-rc.d first. The copies that the postinst
+# moved to /var/backups/keel-wordpress are kept, also on purge: they are
+# the files of an older image, not files of this package.
+set -e
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ] \
+    && systemctl is-active --quiet nginx.service; then
+    if nginx -t -q; then
+        deb-systemd-invoke reload nginx.service \
+            || echo "keel-wordpress: warning: nginx was not reloaded" >&2
+    else
+        echo "keel-wordpress: warning: nginx -t refuses the configuration; nginx is not reloaded" >&2
+    fi
+fi
+
+#DEBHELPER#
+
+exit 0
