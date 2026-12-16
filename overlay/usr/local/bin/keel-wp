@@ -18,5 +18,12 @@ if [[ ! -d "$WP_CACHE" ]]; then
 fi
 chown -R "$WP_USR":"$WP_USR" "$WP_CACHE"
 
+# printf '%q ' with no arguments prints '' once, and wp-cli reads that as an
+# empty command name. So the arguments are quoted only when there are some.
+args=
+if [[ $# -gt 0 ]]; then
+    args=" $(printf '%q ' "$@")"
+fi
+
 runuser "$WP_USR" -s /bin/bash \
-                  -c "/usr/local/bin/wp --path='$WP_DIR' $(printf '%q ' "$@")"
+                  -c "/usr/local/bin/wp --path='$WP_DIR'$args"
