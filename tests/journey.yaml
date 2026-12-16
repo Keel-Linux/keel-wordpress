@@ -1,0 +1,66 @@
+# The operator journey of WordPress (handbook decision 0109). The stage
+# "operator journey" of keel-commission (bin/keel-commission --journey of
+# Keel-Linux/.github, format: bin/keel-journey --help) runs it on the
+# machine of a commissioning pass, after the checks of
+# tests/commission.yaml: keel diff, each overlay off and on by one word of
+# the spec and keel spec apply --system, the mail relay with a password
+# reset of WordPress, these checks, keel diff again and systemd.
+#
+# The instance is the preseed of an operator, as on the node of
+# 2026-12-16: the mode and the secrets, no appliance and no overlays. The
+# installer must write those (decision 0106).
+application: wordpress
+secret: app
+instance:
+  version: 1
+  network:
+    managed_by: host
+  tls:
+    acme:
+      enabled: false
+  installation:
+    mode: simple
+  secrets:
+    root_password: secret:root
+    db_password: secret:db
+    app_password: secret:app
+  app:
+    email: admin@example.org
+    domain: wp-journey.example.org
+    options:
+      admin_user: admin
+      site_title: WordPress
+      db_user: admin
+      db_name: wordpress
+      db_prefix: wp_
+  hub:
+    api_key: skip
+  security:
+    alerts: admin@example.org
+    updates_at_first_boot: skip
+  first_login_wizard: false
+overlays: [coraza, crowdsec, anubis]
+mail:
+  reset: python3 -I journey.d/wp_journey.py reset
+  timeout: 300
+checks:
+  - name: editor
+    covers: [editor, waf]
+    run: python3 -I journey.d/wp_journey.py editor
+    output: lines
+    timeout: 300
+  - name: plugins
+    covers: [plugins, auto-update]
+    run: python3 -I journey.d/wp_journey.py plugins
+    output: lines
+    timeout: 900
+  - name: cli
+    covers: [keel-wp]
+    run: python3 -I journey.d/wp_journey.py cli
+    output: lines
+    timeout: 180
+  - name: core
+    covers: [core-update]
+    run: python3 -I journey.d/wp_journey.py core
+    output: lines
+    timeout: 1800
