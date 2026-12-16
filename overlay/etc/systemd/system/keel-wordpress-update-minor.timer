@@ -1,0 +1,12 @@
+# Once a day, at a random time, so the nodes of a site do not all ask
+# api.wordpress.org at the same minute.
+[Unit]
+Description=Keel: daily WordPress maintenance and security release
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

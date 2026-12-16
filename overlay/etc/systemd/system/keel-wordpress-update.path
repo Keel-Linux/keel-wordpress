@@ -1,0 +1,12 @@
+# The Update button of wp-admin writes a request (keel-core-update.php, a
+# must-use plugin); this starts the root executor for it (decision 0107 of
+# the handbook). The web user can create the file and nothing else.
+[Unit]
+Description=Keel: a WordPress core update request from wp-admin
+
+[Path]
+PathExists=/var/lib/keel-wordpress/requests/core-update.json
+Unit=keel-wordpress-update.service
+
+[Install]
+WantedBy=paths.target

@@ -239,11 +239,19 @@ setup() {
     [ "$set_line" -lt "$home_line" ]
 }
 
-@test "config_php turns off the visitor driven cron and automatic core updates" {
+@test "config_php turns off the visitor driven cron and the core updates of WordPress" {
     run wordpress_config_php wordpress localhost wp_ "https://x.example.org"
     [[ "$output" == *"define('DISABLE_WP_CRON', true);"* ]]
-    [[ "$output" == *"define('AUTOMATIC_UPDATER_DISABLED', true);"* ]]
     [[ "$output" == *"define('WP_AUTO_UPDATE_CORE', false);"* ]]
+}
+
+# Decision 0107: the root units of Keel update the core; WordPress keeps the
+# automatic updates of plugins, themes and translations, with the per item
+# switches of wp-admin. AUTOMATIC_UPDATER_DISABLED stopped all of them.
+@test "config_php leaves the plugin, theme and translation updates on" {
+    run wordpress_config_php wordpress localhost wp_ "https://x.example.org"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"AUTOMATIC_UPDATER_DISABLED"* ]]
 }
 
 @test "config_php has WordPress link its admin styles and scripts as files, not through load-styles.php" {

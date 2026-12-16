@@ -255,8 +255,11 @@ wordpress_php_string() {
 # redirect to itself for ever.
 #
 # DISABLE_WP_CRON with /etc/cron.d/wordpress-cron, so scheduled work does not
-# depend on somebody visiting the site; and automatic core updates off,
-# because core here is root owned and updated by a person (README.rst).
+# depend on somebody visiting the site; and automatic core updates of
+# WordPress off, because core here is root owned: the root units
+# keel-wordpress-update.* update it (decision 0107 of the handbook). The
+# automatic updates of plugins, themes and translations stay WordPress's,
+# so AUTOMATIC_UPDATER_DISABLED is not set.
 wordpress_config_php() {
     local db_name=${1-} db_host=${2-} db_prefix=${3-} site_url=${4-}
     wordpress_is_ident "$db_name" || return 1
@@ -294,7 +297,6 @@ HEADER
 define('WP_DEBUG', false);
 define('FS_METHOD', 'direct');
 define('DISABLE_WP_CRON', true);
-define('AUTOMATIC_UPDATER_DISABLED', true);
 define('WP_AUTO_UPDATE_CORE', false);
 /* The admin and login pages link their styles and scripts as files of
    wp-admin and wp-includes, never through load-styles.php or

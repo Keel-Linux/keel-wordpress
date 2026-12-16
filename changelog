@@ -1,3 +1,35 @@
+keel-wordpress-19.0 (28) keel; urgency=medium
+
+  * The Update button of wp-admin updates the WordPress core (decision
+    0107 of the handbook). Before, it failed with "some files could not
+    be copied": the core is root owned. The must-use plugin
+    keel-core-update.php turns the button into a request file, and the
+    root units keel-wordpress-update.path and .service do the update.
+    They accept only the latest release or the latest release of the
+    installed branch (api.wordpress.org), save the database and the core,
+    download and verify the release as root, update in maintenance mode,
+    restore the ownership boundary, run wp core update-db and wp language
+    core update as the web user, verify the checksums again, and put the
+    saved copy back when a step fails. wp-admin shows the state and the
+    log. Root runs no code the web user can write: before, the command
+    ran wp core update as root with every plugin loaded.
+  * keel-wordpress-update-minor.timer installs the maintenance and
+    security releases of the installed branch once a day.
+  * The replica of a cloud pair takes the core version of the primary
+    (keel-wordpress-update-follow.timer): the core files do not
+    replicate. The replica refuses a request of its own.
+  * keel-wordpress-update over SSH uses the same executor; it now also
+    upgrades the database and the core translations, which wp core
+    update did not do.
+  * wp-config.php no longer sets AUTOMATIC_UPDATER_DISABLED: the
+    automatic updates of plugins, themes and translations of WordPress
+    work again. WP_AUTO_UPDATE_CORE stays false. On an existing node,
+    keel-wordpress-update --setup makes this change (README.rst).
+  * wp-content/upgrade-temp-backup stays the web user's after a core
+    update; a root owned one made every plugin update of wp-admin fail.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 16 Dec 2026 18:00:00 +0000
+
 keel-wordpress-19.0 (27) keel; urgency=medium
 
   * keel-wp (and turnkey-wp) with no arguments prints the wp-cli help
@@ -6,7 +38,6 @@ keel-wordpress-19.0 (27) keel; urgency=medium
     command and answered "'' is not a registered wp command". The
     arguments are now quoted only when there are some. An empty argument
     that the caller gives is still passed on.
-
  -- KeelLinux maintainers <admin@keellinux.org>  Wed, 16 Dec 2026 12:00:00 +0000
 
 keel-wordpress-19.0 (26) keel; urgency=medium

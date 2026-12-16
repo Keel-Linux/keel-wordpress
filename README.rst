@@ -13,18 +13,22 @@ and on top of that:
 - WordPress configurations:
    
    - Installed from upstream source code to /var/www/wordpress
-   - Integrated upgrade mechanism: get WordPress updates straight from
-     WordPress' creator Automattic.
+   - Integrated upgrade mechanism: the Update button of wp-admin updates
+     the WordPress core through a root service of Keel (see "WordPress
+     core updates" below).
    - Uploading of media such as images, videos, etc.
    - Permalinks configuration supported through admin console
      (convenience)
    - Plugin and theme management remains available through WordPress. These
      directories intentionally contain web-writable executable code; install
      only updates and extensions you trust.
-   - WordPress core is root-owned and does not update automatically. Apply a
-     supervised core update as ``root`` with ``keel-wordpress-update``.
-     The command verifies official WordPress core checksums and restores the
-     appliance ownership boundary after updating.
+   - WordPress core is root-owned. Keel updates it as ``root``: from the
+     Update button of wp-admin, once a day for the maintenance and
+     security releases, or with ``keel-wordpress-update`` over SSH. Each
+     update verifies the official checksums, restores the ownership
+     boundary, and puts the saved database and core back if a step fails.
+   - Plugin, theme and translation updates, and their automatic updates,
+     work as in WordPress itself.
                
 - Landing page provides links to `WordPress plugin search`_, plus a number of
   useful and popular Wordpress plugins (none pre-installed):
@@ -217,21 +221,65 @@ fine on a machine with a route to Debian, and the CI runner has no IPv4 route
 out, so a test step that needed it would be measuring the runner's network
 instead of this appliance.
 
-It does **not** cover WordPress core, and saying otherwise would be a lie in
-the documentation. Nobody packages WordPress for Debian and we do not package
-it either: it is unpacked from a release archive pinned by digest in
-``conf.d/main`` and verified a second time against WordPress's own per file
-checksums. WordPress core therefore updates through WordPress's own mechanism,
-either from the dashboard or, preferably on this appliance, with::
+It does **not** cover WordPress core. Nobody packages WordPress for Debian
+and we do not package it either: it is unpacked from a release archive
+pinned by digest in ``conf.d/main`` and verified a second time against
+WordPress's own per file checksums.
 
-    keel-wordpress-update
+WordPress core updates
+~~~~~~~~~~~~~~~~~~~~~~
 
-which runs ``wp core update``, verifies WordPress's checksums again and puts
-the ownership boundary back: core and ``wp-config.php`` root owned, and only
-``wp-content/uploads``, ``cache``, ``upgrade``, ``plugins`` and ``themes``
-writable by the web server. Automatic core updates are off in
-``wp-config.php`` for the same reason: a supervised update keeps that
-boundary, an unsupervised one does not.
+The core (everything but ``wp-content``) and ``wp-config.php`` are owned by
+root, and the web server cannot write them. Only ``wp-content/uploads``,
+``cache``, ``upgrade``, ``upgrade-temp-backup``, ``plugins``, ``themes`` and
+``languages`` are the web server's. So WordPress's own core upgrader cannot
+work, and Keel updates the core as root (decision 0107 of the handbook):
+
+- **The Update button of wp-admin** (Dashboard > Updates). The must-use
+  plugin ``keel-core-update.php`` turns the button into a request: a file
+  in ``/var/lib/keel-wordpress/requests`` with the version and the user,
+  nothing else. ``keel-wordpress-update.path`` starts the root service,
+  which accepts only the latest release or the latest release of the
+  installed branch, as ``api.wordpress.org`` gives them. The Dashboard and
+  the Updates page show the state of the last update and its log.
+- **Once a day**, ``keel-wordpress-update-minor.timer`` installs the latest
+  maintenance and security release of the installed branch. A new major
+  version is never automatic.
+- **Over SSH**, as root::
+
+      keel-wordpress-update           # the latest release
+      keel-wordpress-update 7.1.5     # the latest release of the branch
+
+Each update saves the database and the core files, downloads the release
+as root into a directory only root can write, verifies it against the
+checksums of WordPress, puts it in place in maintenance mode, restores the
+ownership boundary, upgrades the database (``wp core update-db``), updates
+the core translations (``wp language core update``) and verifies the
+checksums again. If a step fails, the saved database and core files are put
+back. Root runs no code that the web server can write: everything that
+loads WordPress, and so the plugins, runs as the web user.
+
+On a cloud pair, update the primary. The replica refuses the request, and
+``keel-wordpress-update-follow.timer`` gives it the core version of the
+primary within ten minutes: the database and ``wp-content`` replicate, the
+core files do not.
+
+WordPress keeps the automatic updates of plugins, themes and translations:
+``wp-config.php`` sets ``WP_AUTO_UPDATE_CORE`` to false and no longer sets
+``AUTOMATIC_UPDATER_DISABLED``. The automatic update of each plugin and
+theme is off until the administrator turns it on in wp-admin.
+
+A node made from an image older than 19.0-28 has none of this. Copy the
+new files from this repository into it as root (``overlay/usr/local/sbin/
+keel-wordpress-update``, ``overlay/usr/lib/keel-wordpress/``,
+``overlay/usr/share/keel-wordpress/mu-plugins/`` and
+``overlay/etc/systemd/system/keel-wordpress-update*``, owned by root), then
+run::
+
+    keel-wordpress-update --setup
+
+It makes the request directory, installs the must-use plugins, removes
+``AUTOMATIC_UPDATER_DISABLED`` from ``wp-config.php`` and enables the units.
 
 One consequence of the pin worth knowing, because it is a priority that
 downgrades as well as upgrades: an image must not carry a project package that

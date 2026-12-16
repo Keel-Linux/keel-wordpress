@@ -1,0 +1,43 @@
+# The root executor of a WordPress core update that wp-admin requested
+# (keel-wordpress-update --request, decision 0107 of the handbook). It reads
+# and removes the request, accepts only the latest release or the latest
+# release of the installed branch, saves the database and the core, updates,
+# verifies the checksums, restores the ownership boundary and puts the saved
+# copy back when a step fails. The status goes to
+# /var/lib/keel-wordpress/status.json, which wp-admin shows.
+[Unit]
+Description=Keel: WordPress core update requested in wp-admin
+After=mariadb.service network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/www/.keel-wordpress-ready
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/keel-wordpress-update --request
+TimeoutStartSec=45min
+WorkingDirectory=/
+UMask=0022
+# Root, with only what an update needs (no DynamicUser: a Keel rule).
+ProtectSystem=strict
+ReadWritePaths=/var/www/wordpress -/var/www/.wp-cli /var/lib/keel-wordpress -/run/mysqld -/var/spool/postfix
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectProc=invisible
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE CAP_KILL
