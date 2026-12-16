@@ -433,3 +433,13 @@ PY
     grep -qF 'HELPER="${KEEL_TEST_HELPER:-/usr/lib/keel-wordpress/update-helper.py}"' \
         "$REPO/packages/keel-wordpress/sbin/keel-wordpress-update"
 }
+
+@test "the recipe links the must-use plugins after it gives the tree to root" {
+    # The helper makes a link only in directories of root that no other
+    # user can write; before the chown to root the tree is the web user's.
+    owner=$(grep -n '^chown -R root:root "$WPROOT"$' "$REPO/conf.d/main" | cut -d: -f1)
+    links=$(grep -n '^/usr/lib/keel-wordpress/maintainer links$' "$REPO/conf.d/main" | cut -d: -f1)
+    [ -n "$owner" ]
+    [ -n "$links" ]
+    [ "$links" -gt "$owner" ]
+}
