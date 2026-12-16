@@ -48,6 +48,36 @@ class Targets(unittest.TestCase):
         self.assertGreater(helper.key("7.10"), helper.key("7.9"))
 
 
+class Follow(unittest.TestCase):
+    """The replica takes the primary's version only when it is newer, not
+    insecure, and the newest of its branch or the latest (security review
+    of 0107: a plugin can write any value into the option)."""
+
+    def test_the_latest_release(self):
+        self.assertIsNone(helper.follow_ok("7.2", "7.1.4", RELEASES))
+
+    def test_the_newest_of_its_branch(self):
+        self.assertIsNone(helper.follow_ok("7.1.5", "7.1.4", RELEASES))
+
+    def test_an_older_release_is_refused(self):
+        with self.assertRaisesRegex(helper.Refused, "not newer"):
+            helper.follow_ok("7.0.9", "7.1.4", RELEASES)
+
+    def test_an_insecure_release_is_refused(self):
+        data = json.dumps({"7.1.4": "outdated", "7.1.5": "insecure", "7.2": "latest"})
+        with self.assertRaisesRegex(helper.Refused, "insecure"):
+            helper.follow_ok("7.1.5", "7.1.4", data)
+
+    def test_a_release_that_is_not_the_newest_of_its_branch_is_refused(self):
+        data = json.dumps({"7.1.4": "outdated", "7.1.5": "outdated", "7.1.6": "outdated", "7.2": "latest"})
+        with self.assertRaisesRegex(helper.Refused, "not the newest"):
+            helper.follow_ok("7.1.5", "7.1.4", data)
+
+    def test_an_unknown_release_is_refused(self):
+        with self.assertRaisesRegex(helper.Refused, "not a release"):
+            helper.follow_ok("7.9", "7.1.4", RELEASES)
+
+
 class Request(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -78,11 +108,13 @@ class Request(unittest.TestCase):
         self.refused("not a regular file")
         self.assertTrue(os.path.exists(target))
 
-    def test_a_directory_is_refused(self):
-        os.mkdir(self.path)
-        with mock.patch.object(helper.os, "unlink"):
-            with self.assertRaisesRegex(helper.Refused, "not a regular file"):
-                helper.read_request(self.path)
+    def test_a_directory_is_refused_and_removed(self):
+        os.makedirs(os.path.join(self.path, "deep"))
+        self.refused("not a regular file")
+
+    def test_a_fifo_is_refused_and_removed(self):
+        os.mkfifo(self.path)
+        self.refused("not a regular file")
 
     def test_empty_and_too_large(self):
         self.write(b"")
@@ -130,6 +162,7 @@ class Status(unittest.TestCase):
             self.assertEqual(body["to"], "7.2")
             self.assertTrue(body["log"].startswith("line 10\n"))
             self.assertFalse(os.path.exists(path + ".new"))
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o640)
 
     def test_status_with_no_log(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -154,9 +187,6 @@ class Main(unittest.TestCase):
         self.assertEqual(self.run_main(["newer", "7.1.5", "7.2"])[0], 1)
         self.assertEqual(self.run_main(["newer", "7.2", "7.2"])[0], 1)
 
-    def test_is_release(self):
-        self.assertEqual(self.run_main(["is-release", "7.1.5"], RELEASES)[0], 0)
-        self.assertEqual(self.run_main(["is-release", "7.9"], RELEASES)[0], 1)
 
     def test_read_request(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -170,6 +200,9 @@ class Main(unittest.TestCase):
             path = os.path.join(tmp, "s.json")
             self.assertEqual(self.run_main(["status", "done", "a", "b", "c", "d", "/none", path])[0], 0)
             self.assertTrue(os.path.exists(path))
+
+    def test_follow_ok(self):
+        self.assertEqual(self.run_main(["follow-ok", "7.2", "7.1.4"], RELEASES)[0], 0)
 
     def test_unknown_command(self):
         with self.assertRaisesRegex(helper.Refused, "unknown command"):

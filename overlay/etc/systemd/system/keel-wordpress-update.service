@@ -19,10 +19,14 @@ WorkingDirectory=/
 UMask=0022
 # Root, with only what an update needs (no DynamicUser: a Keel rule).
 ProtectSystem=strict
-ReadWritePaths=/var/www /var/lib/keel-wordpress -/run/mysqld -/var/spool/postfix
+ReadWritePaths=/var/www/wordpress -/var/www/.wp-cli /var/lib/keel-wordpress -/run/mysqld -/var/spool/postfix
 ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectProc=invisible
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

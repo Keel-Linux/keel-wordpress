@@ -35,6 +35,7 @@ setup() {
     cat > "$WPROOT/wp-config.php" <<'EOF'
 <?php
 define('DB_NAME', 'wordpress');
+$table_prefix = 'wp_';
 define('DISABLE_WP_CRON', true);
 define('AUTOMATIC_UPDATER_DISABLED', true);
 define('WP_AUTO_UPDATE_CORE', false);
@@ -93,6 +94,11 @@ cat "$RELEASES"
 EOF
     cat > "$STUBS/mysql" <<EOF
 #!/bin/bash
+if [[ "\$*" == *"SELECT option_value FROM \\\`wp_options\\\` WHERE option_name = 'keel_core_version' wordpress" ]]; then
+    echo "mysql option \$*" >> "$CALLS"
+    [ -n "\${KEEL_TEST_PRIMARY_VERSION:-}" ] && echo "\$KEEL_TEST_PRIMARY_VERSION"
+    exit 0
+fi
 if [[ "\$*" == *"@@global.read_only"* ]]; then
     [ -n "\${KEEL_TEST_NO_DB:-}" ] && exit 1
     echo "\${KEEL_TEST_READ_ONLY:-0}"
@@ -141,10 +147,7 @@ case "\$*" in
     echo stock > "\$path/wp-content/plugins/hello.php"
     ;;
 *"core is-installed --network"*) exit \${KEEL_TEST_MULTISITE:-1} ;;
-*"option get keel_core_version"*)
-    [ -n "\${KEEL_TEST_PRIMARY_VERSION:-}" ] || exit 1
-    echo "\$KEEL_TEST_PRIMARY_VERSION"
-    ;;
+*"language core update"*) [ -n "\${KEEL_TEST_NOISY:-}" ] && printf 'plugin \033]0;evil\007 says\n' ;;
 esac
 exit 0
 EOF
@@ -285,10 +288,10 @@ _request() {
 @test "everything that loads WordPress runs as the web user" {
     run "$UPDATE"
     [ "$status" -eq 0 ]
-    grep -q "^runuser -u $WEB_USER -- $STUBS/wp --path=$WPROOT core update-db\$" "$CALLS"
-    grep -q "^runuser -u $WEB_USER -- $STUBS/wp --path=$WPROOT core verify-checksums\$" "$CALLS"
-    grep -q "^runuser -u $WEB_USER -- $STUBS/wp --path=$WPROOT language core update\$" "$CALLS"
-    grep -q "^runuser -u $WEB_USER -- $STUBS/wp --path=$WPROOT option update keel_core_version 7.2\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- setsid -w $STUBS/wp --path=$WPROOT core update-db\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- setsid -w $STUBS/wp --path=$WPROOT core verify-checksums\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- setsid -w $STUBS/wp --path=$WPROOT language core update\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- setsid -w $STUBS/wp --path=$WPROOT option update keel_core_version 7.2\$" "$CALLS"
     run ! grep -q "^wp --path=$WPROOT.*--allow-root" "$CALLS"
 }
 
@@ -362,8 +365,9 @@ _request() {
     for dir in uploads cache upgrade upgrade-temp-backup plugins themes languages; do
         grep -q "^install -d -o $WEB_USER -g $WEB_USER -m 0755 $WPROOT/wp-content/$dir\$" \
             "$CALLS"
-        grep -q "^chown -R $WEB_USER:$WEB_USER $WPROOT/wp-content/$dir\$" "$CALLS"
     done
+    # only the directories: a chown -R would follow a hard link in them
+    run ! grep -q "^chown -R" "$CALLS"
 }
 
 @test "the status is readable by the web user and written by root only" {
@@ -373,6 +377,23 @@ _request() {
     [ "$(stat -c %a "$STATE/status.json")" = 640 ]
     [[ "$(_status log)" == *"updating WordPress from 7.1.4 to 7.2"* ]]
     [ ! -e "$STATE/status.json.new" ]
+}
+
+@test "plugin code runs with no terminal and a time limit" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -q "^runuser -u $WEB_USER -- setsid -w " "$CALLS"
+    run ! grep -q "^runuser -u $WEB_USER -- $STUBS/wp" "$CALLS"
+    grep -qF 'timeout 900 runuser -u "$WP_USER" -- setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null' "$UPDATE"
+}
+
+@test "the log shown to the operator has no control characters" {
+    KEEL_TEST_NOISY=1 run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -q $'\033' "$STATE/update.log"
+    [[ "$output" == *"plugin ]0;evil says"* ]]
+    [[ "$output" != *$'\033'* ]]
+    [[ "$output" != *$'\007'* ]]
 }
 
 @test "the update is told to syslog and to root's mailbox" {
@@ -596,10 +617,30 @@ _request() {
     run ! grep -q 'secret-hash' "$STATE/status.json"
 }
 
-@test "--request refuses a directory in place of the request" {
-    mkdir "$STATE/requests/core-update.json"
+@test "--request refuses a directory in place of the request, and removes it" {
+    # left in place, the path unit would start the service again and again
+    mkdir -p "$STATE/requests/core-update.json/deep"
     run "$UPDATE" --request
+    [ "$status" -eq 0 ]
     [ "$(_status state)" = refused ]
+    [ ! -e "$STATE/requests/core-update.json" ]
+}
+
+@test "--request takes one update in 10 minutes" {
+    _request '{"action":"core-update","version":"7.2","user":1,"time":1765800000}'
+    run "$UPDATE" --request
+    [ "$(_status state)" = done ]
+    _request '{"action":"core-update","version":"7.2","user":1,"time":1765800001}'
+    run "$UPDATE" --request
+    [ "$status" -eq 0 ]
+    [ "$(_status state)" = refused ]
+    [[ "$(_status message)" == *"less than 10 minutes ago"* ]]
+    [ "$(grep -c 'core download' "$CALLS")" -eq 1 ]
+    # an update older than 10 minutes does not count
+    touch -d '-11 minutes' "$STATE/work/last-run"
+    _request '{"action":"core-update","version":"7.2","user":1,"time":1765800002}'
+    run "$UPDATE" --request
+    [ "$(_status state)" = done ]
 }
 
 @test "--request on a replica is refused with the reason, and removed" {
@@ -672,10 +713,44 @@ _request() {
     run ! grep -q 'core download' "$CALLS"
 }
 
+@test "--follow reads the recorded version as root from the database, not through WordPress" {
+    echo role=replica > "$ROLE_FILE"
+    KEEL_TEST_PRIMARY_VERSION=7.2 run "$UPDATE" --follow
+    [ "$status" -eq 0 ]
+    grep -q "^mysql option -N -B -e SELECT option_value FROM \`wp_options\` WHERE option_name = 'keel_core_version' wordpress\$" "$CALLS"
+    run ! grep -q 'option get' "$CALLS"
+}
+
 @test "--follow refuses a recorded version that is not a release of WordPress" {
     KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.9 run "$UPDATE" --follow
     run ! grep -q 'core download' "$CALLS"
     grep -q "7.9 is not a release of WordPress" "$STATE/update.log"
+}
+
+# A plugin can write any value into the option on the primary, and it
+# replicates: the replica must not go back to an old or insecure release.
+@test "--follow refuses an older release and an insecure one" {
+    KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.0.9 run "$UPDATE" --follow
+    [ "$status" -eq 1 ]
+    grep -q "7.0.9 is not newer than 7.1.4" "$STATE/update.log"
+    echo '{"7.1.4":"outdated","7.1.5":"insecure","7.2":"latest"}' > "$RELEASES"
+    KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.1.5 run "$UPDATE" --follow
+    [ "$status" -eq 1 ]
+    grep -q "7.1.5 is insecure" "$STATE/update.log"
+    run ! grep -q 'core download' "$CALLS"
+}
+
+@test "--follow does nothing when wp-config.php names no table prefix" {
+    sed -i '/table_prefix/d' "$WPROOT/wp-config.php"
+    KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.2 run "$UPDATE" --follow
+    [ "$status" -eq 0 ]
+    run ! grep -q 'core download' "$CALLS"
+}
+
+@test "--follow stops when api.wordpress.org cannot be read" {
+    KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.2 KEEL_TEST_CURL_FAIL=1 run "$UPDATE" --follow
+    [ "$status" -eq 1 ]
+    run ! grep -q 'core download' "$CALLS"
 }
 
 @test "--follow refuses a recorded value that is not a version" {
@@ -742,7 +817,7 @@ _request() {
     # USER is root, and hand every runtime directory to root:root.
     USER=root run "$UPDATE"
     [ "$status" -eq 0 ]
-    grep -q "^chown -R $WEB_USER:$WEB_USER $WPROOT/wp-content/uploads\$" "$CALLS"
+    grep -q "^install -d -o $WEB_USER -g $WEB_USER -m 0755 $WPROOT/wp-content/uploads\$" "$CALLS"
     run ! _chowned_to_root "$WPROOT/wp-content/uploads"
 }
 

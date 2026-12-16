@@ -86,9 +86,12 @@ root_wp() {
         WP_CLI_DISABLE_AUTO_CHECK_UPDATE=1 "$WP_CLI" --allow-root "$@")
 }
 
-# web_wp ARGS: wp-cli as the web user, for everything that loads WordPress.
+# web_wp ARGS: wp-cli as the web user, for everything that loads WordPress
+# (and so the plugins). In a session of its own and with no standard input,
+# so plugin code cannot reach the terminal of root over SSH; at most 15
+# minutes, so a plugin cannot hold the update and the maintenance mode.
 web_wp() {
-    runuser -u "$WP_USER" -- "$WP_CLI" --path="$WPROOT" "$@"
+    timeout 900 runuser -u "$WP_USER" -- setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null
 }
 
 # is_primary: keel does not call this node a replica and the database
@@ -154,7 +157,7 @@ tell() {
 # Root never walks the runtime directories with chmod or with a chown to
 # root. chmod follows a link, and the web user can swap one of its files
 # for a link to /etc/shadow between the walk of find and the chmod. chown
-# -h and chown -R do not follow a link.
+# -h does not follow a link.
 RUNTIME_DIRS="uploads cache upgrade upgrade-temp-backup plugins themes languages"
 boundary() {
     local prune=() runtime_dir
@@ -164,13 +167,26 @@ boundary() {
     find "$WPROOT" "${prune[@]}" -exec chown -h root:root {} + || return 1
     find "$WPROOT" "${prune[@]}" -type d -exec chmod 0755 {} + || return 1
     find "$WPROOT" "${prune[@]}" -type f -exec chmod 0644 {} + || return 1
+    # Only the directories themselves: what is in them is the web user's
+    # already, and a chown -R would give it a file that a hard link in them
+    # names (when fs.protected_hardlinks is 0 on the host).
     for runtime_dir in $RUNTIME_DIRS; do
         install -d -o "$WP_USER" -g "$WP_USER" -m 0755 \
             "$WPROOT/wp-content/$runtime_dir" || return 1
-        chown -R "$WP_USER:$WP_USER" "$WPROOT/wp-content/$runtime_dir" || return 1
     done
     chown root:"$WP_USER" "$WPROOT/wp-config.php" || return 1
     chmod 0640 "$WPROOT/wp-config.php"
+}
+
+# recorded_version: the option keel_core_version, read by root with the
+# client of the database. The table prefix is a name wordpress_is_ident of
+# the first boot accepted, and is checked again here.
+recorded_version() {
+    local prefix
+    prefix=$(sed -n "s/^\$table_prefix = '\([A-Za-z_][A-Za-z0-9_]*\)';\$/\1/p" "$WPROOT/wp-config.php")
+    [ -n "$prefix" ] || return 1
+    mysql -N -B -e "SELECT option_value FROM \`${prefix}options\` WHERE option_name = 'keel_core_version'" \
+        "$(db_name)"
 }
 
 # db_name: DB_NAME of wp-config.php, read as text.
@@ -295,12 +311,16 @@ update() {
 follow() {
     local from to releases_json
     from=$(installed_version)
-    to=$(web_wp option get keel_core_version 2>/dev/null) || return 0
+    # Read by root from the database, not through WordPress: a plugin could
+    # print any value. The value itself the web user can also write, so the
+    # replica takes it only when it is newer, not insecure, and the newest
+    # release of its branch or the latest.
+    to=$(recorded_version) || return 0
     [ -n "$to" ] && [ "$to" != "$from" ] || return 0
     is_version "$to" || die "the primary recorded '$to', which is not a WordPress version"
-    releases_json=$(releases)
-    python3 -I "$HELPER" is-release "$to" <<<"$releases_json" \
-        || die "$to is not a release of WordPress"
+    releases_json=$(releases) || die "cannot read the releases of WordPress from $RELEASES_URL"
+    python3 -I "$HELPER" follow-ok "$to" "$from" <<<"$releases_json" \
+        || die "the replica does not take WordPress $to"
     echo "the replica follows the primary: WordPress $from to $to"
     save_core || die "the core files could not be saved; nothing was changed"
     if fetch "$to" && swap && boundary && php_reload && web_wp core verify-checksums; then
@@ -403,6 +423,11 @@ case "$mode" in
     ;;
 --request)
     to=$request_version source="panel, user $request_user"
+    # The web user can write a request at will (the user field is not
+    # proof of anything): one update in 10 minutes from the panel.
+    if [ -n "$(find "$WORK/last-run" -mmin -10 2>/dev/null)" ]; then
+        refuse "$from" "$to" "$source" "An update ran less than 10 minutes ago. Ask again later."
+    fi
     ;;
 '')
     to=$latest source=ssh
@@ -429,9 +454,12 @@ fi
 if [ "$source" = ssh ]; then
     echo "$me: updating WordPress $from to $to; the log is $LOG"
 fi
+touch "$WORK/last-run"
 rc=0
 update "$from" "$to" "$source" >> "$LOG" 2>&1 || rc=$?
 if [ "$source" = ssh ]; then
-    cat "$LOG"
+    # The log holds what plugin code printed: no control character reaches
+    # the terminal of root.
+    tr -cd '\11\12\40-\176' < "$LOG"
 fi
 exit "$rc"

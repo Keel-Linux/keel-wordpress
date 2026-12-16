@@ -357,7 +357,10 @@ PY
         run grep -q DynamicUser <(code "$s")
         [ "$status" -eq 1 ]
         grep -qx 'ProtectSystem=strict' "$s"
-        grep -qx 'ReadWritePaths=/var/www /var/lib/keel-wordpress -/run/mysqld -/var/spool/postfix' "$s"
+        grep -qx 'ReadWritePaths=/var/www/wordpress -/var/www/.wp-cli /var/lib/keel-wordpress -/run/mysqld -/var/spool/postfix' "$s"
+        grep -qx 'NoNewPrivileges=yes' "$s"
+        grep -qx 'SystemCallFilter=@system-service' "$s"
+        grep -qx 'ProtectProc=invisible' "$s"
         grep -qx 'PrivateTmp=yes' "$s"
         grep -qx 'ProtectHome=read-only' "$s"
         grep -qx 'ConditionPathExists=/var/www/.keel-wordpress-ready' "$s"
