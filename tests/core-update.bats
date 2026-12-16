@@ -890,6 +890,20 @@ _request() {
     [ -d "$outside/keep" ]
 }
 
+# The boundary of --setup must not run beside an update that swaps or puts
+# back the core.
+@test "--setup waits for an update that holds the lock" {
+    mkdir -p "$STATE/work"
+    flock "$STATE/work/lock" sleep 3 &
+    sleep 0.5
+    local start=$SECONDS elapsed
+    run "$UPDATE" --setup
+    elapsed=$((SECONDS - start))
+    wait
+    [ "$status" -eq 0 ]
+    [ "$elapsed" -ge 2 ]
+}
+
 @test "--setup puts the ownership boundary back" {
     run "$UPDATE" --setup
     [ "$status" -eq 0 ]

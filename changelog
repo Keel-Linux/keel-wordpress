@@ -6,7 +6,8 @@ keel-wordpress-19.0 (29) keel; urgency=medium
     the old version to the upgrade-temp-backup directory". Setup (and
     each core update) removes what root owns there, only temporary
     copies of an update, and puts the ownership boundary back. Seen on a
-    real node made from 19.0-26.
+    real node made from 19.0-26. The setup takes the update lock, so
+    its boundary never runs beside an update.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Wed, 16 Dec 2026 20:00:00 +0000
 

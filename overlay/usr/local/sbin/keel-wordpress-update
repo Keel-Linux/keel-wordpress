@@ -414,15 +414,17 @@ refuse() {
 
 mode=${1:-}
 install -d -m 0700 "$WORK"
+
+# One run at a time: the button, the timers, the operator and the setup
+# (its boundary) share the lock.
+exec 9> "$WORK/lock"
+flock -w 3600 9 || die "another update runs"
+
 if [ "$mode" = --setup ]; then
     setup
     echo "$me: set up; the units are enabled: $UNITS"
     exit 0
 fi
-
-# One run at a time: the button, the timers and the operator share the lock.
-exec 9> "$WORK/lock"
-flock -w 3600 9 || die "another update runs"
 
 # A request is read, and removed, before anything else, so the path unit
 # does not start this service again for the same file.
