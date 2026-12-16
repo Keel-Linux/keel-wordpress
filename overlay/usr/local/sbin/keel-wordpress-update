@@ -102,9 +102,13 @@ root_wp() {
 # the terminal of root over SSH, read root's environment, or hold the lock
 # in a daemon; at most 15 minutes, then killed, so a plugin cannot hold the
 # update and the maintenance mode.
+# wp-cli reads no file of the web user: no config.yml (its require: loads
+# PHP even for the commands that run before WordPress loads), no packages
+# and, from /, no wp-cli.yml of the current directory.
 web_wp() {
     timeout -k 30 900 runuser -u "$WP_USER" -- \
-        env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www \
+        env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www \
+        WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages \
         setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null 8>&- 9>&-
 }
 
@@ -329,13 +333,17 @@ quiet() {
 
 # unquiet: the cron job of WordPress runs again.
 unquiet() {
+    PHASE=""
     exec 8<&-
     rm -f "$CRON_HOLD"
 }
 
 # db_checksum: one checksum of every table of the database of WordPress.
-# The table names come from the database, which the web user can write:
-# each is quoted with its backticks doubled.
+# The table names come from the database, which the web user can write. A
+# name that is not plain letters, digits, _ and $ (mysql -B would print a
+# tab, a newline or a backslash escaped, and the checksum would miss the
+# table) makes the database unchecked: the update then changes nothing in
+# it, or holds.
 db_checksum() {
     local db tables list="" table
     db=$(db_name)
@@ -344,7 +352,8 @@ db_checksum() {
         || return 1
     [ -n "$tables" ] || return 1
     while IFS= read -r table; do
-        list+="${list:+, }\`${table//\`/\`\`}\`"
+        [[ "$table" =~ ^[A-Za-z0-9_\$]+$ ]] || return 1
+        list+="${list:+, }\`$table\`"
     done <<< "$tables"
     mysql -N -B -e "CHECKSUM TABLE $list" "$db" | sha256sum | cut -d ' ' -f 1
 }
@@ -389,6 +398,7 @@ back() {
 # came after the upgrade, so Keel does not put it back. The site stays in
 # maintenance and the cron job stays held until the administrator decides.
 hold() {
+    PHASE=""
     echo "held: $4"
     maintenance_on 2000000000
     : > "$HELD"
@@ -401,12 +411,13 @@ end_held() {
     local from to
     from=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["from"])' "$STATUS") \
         || from=unknown
-    to=$(installed_version)
+    to=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["to"])' "$STATUS") \
+        || to=unknown
     if [ "$1" = --held-keep ]; then
         maintenance_off
         unquiet
         rm -f "$HELD"
-        status kept "$from" "$to" ssh "The administrator kept the site as it is."
+        status kept "$from" "$to" ssh "The administrator kept the site as it is (WordPress $(installed_version))."
         tell "the held WordPress update was kept as it is"
         return 0
     fi
@@ -415,7 +426,7 @@ end_held() {
         maintenance_off
         unquiet
         rm -f "$HELD"
-        status restored "$to" "$to" ssh "The administrator put the saved copy back. WordPress $(installed_version) runs again."
+        status restored "$from" "$to" ssh "The administrator put the saved copy back. WordPress $(installed_version) runs again."
         tell "the held WordPress update was put back"
         return 0
     fi
@@ -440,6 +451,7 @@ update() {
     # The copy is made in maintenance, with the cron job of WordPress held
     # and no wp-cli process of the web user left: nothing writes after it.
     maintenance_on
+    PHASE=quiet
     if ! quiet; then
         maintenance_off
         unquiet
@@ -450,9 +462,10 @@ update() {
     if ! before=$(db_checksum) || ! save; then
         maintenance_off
         unquiet
-        stop "$from" "$to" "$source" "The database and the core files could not be saved."
+        stop "$from" "$to" "$source" "The database and the core files could not be saved, or the database could not be checked."
         return 1
     fi
+    PHASE=changed
     if ! { swap && boundary && php_reload; }; then
         back "$from" "$to" "$source" files "The new core files could not be put in place. The database was not changed."
         return
@@ -676,6 +689,31 @@ fi
 if [ "$source" = ssh ]; then
     echo "$me: updating WordPress $from to $to; the log is $LOG"
 fi
+# interrupted: TERM (the time limit of the unit), INT or HUP during the
+# update. Before the copy nothing was changed: let go, and say so. After
+# it, Keel does not know what was changed: hold, for the administrator.
+# shellcheck disable=SC2317 # called by the trap
+interrupted() {
+    {
+        case "$PHASE" in
+        changed)
+            hold "$from" "$to" "$source" "The update was stopped (a time limit or a signal) after the copy of the database, and Keel does not know what was changed."
+            ;;
+        quiet)
+            maintenance_off
+            unquiet
+            stop "$from" "$to" "$source" "The update was stopped (a time limit or a signal)."
+            ;;
+        *)
+            stop "$from" "$to" "$source" "The update was stopped (a time limit or a signal)."
+            ;;
+        esac
+    } >> "$LOG" 2>&1
+    exit 1
+}
+PHASE=""
+trap interrupted TERM INT HUP
+
 touch "$WORK/last-run"
 rc=0
 update "$from" "$to" "$source" >> "$LOG" 2>&1 || rc=$?

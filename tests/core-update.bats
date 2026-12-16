@@ -153,6 +153,12 @@ if [[ " \$* " != *" --allow-root "* ]]; then
 fi
 if [[ " \$* " != *" --allow-root "* ]]; then
     [ -e /proc/self/fd/8 ] && echo "web wp has the cron lock fd" >> "$CALLS"
+    echo "web wp config=\${WP_CLI_CONFIG_PATH-unset} packages=\${WP_CLI_PACKAGES_DIR-unset} cwd=\$PWD" >> "$CALLS"
+fi
+slow=\$(cat "$S/wp-slow" 2>/dev/null || true)
+if [[ -n "\$slow" && "\$*" == \$slow ]]; then
+    touch "$S/slow-now"
+    sleep 30
 fi
 if [[ "\$*" == *"core update-db"* ]]; then
     [ -e "$WPROOT/.maintenance" ] && echo "maintenance during update-db" >> "$CALLS"
@@ -184,7 +190,7 @@ EOF
 #!/bin/bash
 echo "pgrep \$*" >> "$CALLS"
 busy=\$(cat "$S/pgrep-busy" 2>/dev/null || echo 0)
-[ "\$busy" = always ] && { echo 4242; exit 0; }
+[ "\$busy" = always ] && { touch "$S/slow-now"; echo 4242; exit 0; }
 [ "\$busy" -gt 0 ] || exit 1
 echo \$((busy - 1)) > "$S/pgrep-busy"
 echo 4242
@@ -328,10 +334,10 @@ _request() {
 @test "everything that loads WordPress runs as the web user" {
     run "$UPDATE"
     [ "$status" -eq 0 ]
-    grep -q "^runuser -u $WEB_USER -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www setsid -w $STUBS/wp --path=$WPROOT core update-db\$" "$CALLS"
-    grep -q "^runuser -u $WEB_USER -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www setsid -w $STUBS/wp --path=$WPROOT core verify-checksums\$" "$CALLS"
-    grep -q "^runuser -u $WEB_USER -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www setsid -w $STUBS/wp --path=$WPROOT language core update\$" "$CALLS"
-    grep -q "^runuser -u $WEB_USER -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www setsid -w $STUBS/wp --path=$WPROOT option update keel_core_version 7.2\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages setsid -w $STUBS/wp --path=$WPROOT core update-db\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages setsid -w $STUBS/wp --path=$WPROOT core verify-checksums\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages setsid -w $STUBS/wp --path=$WPROOT language core update\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages setsid -w $STUBS/wp --path=$WPROOT option update keel_core_version 7.2\$" "$CALLS"
     run ! grep -q "^wp --path=$WPROOT.*--allow-root" "$CALLS"
 }
 
@@ -423,7 +429,7 @@ _request() {
 @test "plugin code runs with no terminal, no environment of root, no lock and a time limit" {
     run "$UPDATE"
     [ "$status" -eq 0 ]
-    grep -q "^runuser -u $WEB_USER -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www setsid -w " "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages setsid -w " "$CALLS"
     run ! grep -q "web wp has the lock fd" "$CALLS"
     run ! grep -q "web wp has root's environment" "$CALLS"
     run ! grep -q "^runuser -u $WEB_USER -- $STUBS/wp" "$CALLS"
@@ -1205,10 +1211,11 @@ _held() {
     [ "$(_status state)" = restored ]
 }
 
-@test "a table name with a backtick cannot break out of the checksum query" {
+@test "a table name with a backtick never reaches the checksum query" {
     printf 'wp_options\nevil`; DROP DATABASE wordpress; --\n' > "$S/tables"
     run "$UPDATE"
-    grep -qF 'CHECKSUM TABLE `wp_options`, `evil``; DROP DATABASE wordpress; --`' "$CALLS"
+    [ "$(_status state)" = stopped ]
+    run ! grep -q 'DROP DATABASE' "$CALLS"
 }
 
 @test "plugin code gets no cron lock" {
@@ -1221,4 +1228,91 @@ _held() {
     run "$UPDATE" --setup
     [ "$status" -eq 0 ]
     grep -q "^install -m 0644 /dev/null $STATE/cron.lock\$" "$CALLS"
+}
+
+
+# --- a run that is stopped (the time limit of the unit, a signal) ------------------
+
+# _slow PATTERN: the web wp-cli command that matches PATTERN sleeps 30 s.
+_slow() {
+    echo "$1" > "$S/wp-slow"
+}
+
+# _interrupt: start an update, send it TERM once $S/slow-now exists.
+_interrupt() {
+    "$UPDATE" "$@" > "$S/out" 2>&1 &
+    local pid=$! i
+    for i in $(seq 1 100); do
+        [ -e "$S/slow-now" ] && break
+        sleep 0.1
+    done
+    kill -TERM "$pid"
+    wait "$pid" || echo "$?" > "$S/rc"
+}
+
+@test "a run stopped after the copy of the database is held, not left half done" {
+    _slow "*core update-db*"
+    _interrupt
+    [ "$(cat "$S/rc")" -ne 0 ]
+    [ "$(_status state)" = held ]
+    [[ "$(_status message)" == *"was stopped"* ]]
+    [ -e "$STATE/work/held" ]
+    [ -e "$WPROOT/.maintenance" ]
+    [ -e "$STATE/cron-hold" ]
+    grep -q "needs the administrator" "$S/mail"
+}
+
+@test "a run stopped while it waits for the cron job changes nothing and holds nothing" {
+    echo always > "$S/pgrep-busy"
+    KEEL_TEST_QUIET_WAIT=60 _interrupt
+    [ "$(cat "$S/rc")" -ne 0 ]
+    [ "$(_status state)" = stopped ]
+    [ ! -e "$STATE/cron-hold" ]
+    [ ! -e "$WPROOT/.maintenance" ]
+    [ ! -e "$STATE/work/held" ]
+    [ "$(_installed)" = 7.1.4 ]
+}
+
+@test "the time limit of the units is longer than the longest run" {
+    # quiet (600 s) + four steps of the web user (4 x 930 s) + download,
+    # copy and restore
+    for unit in keel-wordpress-update.service keel-wordpress-update-minor.service; do
+        grep -qx 'TimeoutStartSec=90min' "$REPO/overlay/etc/systemd/system/$unit"
+    done
+}
+
+# wp-cli as the web user reads no file the web user can write: no
+# config.yml (its require: loads PHP), no packages, no wp-cli.yml of the
+# current directory.
+@test "wp-cli as the web user reads no configuration of the web user" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -q "^web wp config=/dev/null packages=/nonexistent/keel-wp-cli-packages cwd=/\$" "$CALLS"
+    run ! grep -q "^web wp config=[^/]" "$CALLS"
+}
+
+@test "a table name the checksum cannot quote makes the database unchecked" {
+    printf 'wp_options\nodd\\\\name\n' > "$S/tables"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = stopped ]
+    run ! grep -q '^mysqldump' "$CALLS"
+}
+
+@test "--held-restore says which update it put back" {
+    _held
+    run "$UPDATE" --held-restore
+    [ "$status" -eq 0 ]
+    [ "$(_status from)" = 7.1.4 ]
+    [ "$(_status to)" = 7.2 ]
+    [[ "$(_status message)" == *"WordPress 7.1.4 runs again."* ]]
+}
+
+@test "a run stopped while it downloads the release says so in wp-admin" {
+    _slow "*core download*"
+    _interrupt
+    [ "$(cat "$S/rc")" -ne 0 ]
+    [ "$(_status state)" = stopped ]
+    [ ! -e "$STATE/cron-hold" ]
+    [ ! -e "$WPROOT/.maintenance" ]
 }

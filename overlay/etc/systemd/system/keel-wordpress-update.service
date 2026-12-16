@@ -14,7 +14,7 @@ ConditionPathExists=/var/www/.keel-wordpress-ready
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/keel-wordpress-update --request
-TimeoutStartSec=45min
+TimeoutStartSec=90min
 WorkingDirectory=/
 UMask=0022
 # Root, with only what an update needs (no DynamicUser: a Keel rule).

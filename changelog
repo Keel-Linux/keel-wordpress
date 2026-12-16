@@ -14,6 +14,12 @@ keel-wordpress-19.0 (30) keel; urgency=medium
     the saved database is put back only when nothing else wrote; else the
     update is held (site in maintenance) until the administrator runs
     keel-wordpress-update --held-restore or --held-keep.
+  * A run stopped by the time limit of the unit or a signal after the
+    copy of the database is held for the administrator; before the copy
+    it lets the cron job and the site go. The units allow 90 minutes.
+  * wp-cli as the web user reads no configuration file, package or
+    wp-cli.yml the web user can write. A table name that is not plain
+    makes the database unchecked, so the update changes nothing in it.
   * The units no longer set ProtectProc=invisible: it hid the processes
     of the web user from the update, which then could not wait for them.
   * A restored run ends with success for systemd (state "restored" in the
