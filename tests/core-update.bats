@@ -128,6 +128,10 @@ echo "wp \$*" >> "$CALLS"
 if [[ " \$* " == *" --allow-root "* ]]; then
     echo "wp-root config=\${WP_CLI_CONFIG_PATH-unset} cwd=\$PWD" >> "$CALLS"
 fi
+if [[ " \$* " != *" --allow-root "* ]]; then
+    [ -e /proc/self/fd/9 ] && echo "web wp has the lock fd" >> "$CALLS"
+    [ -n "\${KEEL_TEST_WPROOT:-}" ] && echo "web wp has root's environment" >> "$CALLS"
+fi
 if [[ "\$*" == *"core update-db"* ]]; then
     [ -e "$WPROOT/.maintenance" ] && echo "maintenance during update-db" >> "$CALLS"
 fi
@@ -146,8 +150,8 @@ case "\$*" in
     echo new > "\$path/index.php"
     echo stock > "\$path/wp-content/plugins/hello.php"
     ;;
-*"core is-installed --network"*) exit \${KEEL_TEST_MULTISITE:-1} ;;
-*"language core update"*) [ -n "\${KEEL_TEST_NOISY:-}" ] && printf 'plugin \033]0;evil\007 says\n' ;;
+*"core is-installed --network"*) [ -e "$S/multisite" ] && exit 0; exit 1 ;;
+*"language core update"*) [ -e "$S/noisy" ] && printf 'plugin \033]0;evil\007 says\n' ;;
 esac
 exit 0
 EOF
@@ -288,15 +292,16 @@ _request() {
 @test "everything that loads WordPress runs as the web user" {
     run "$UPDATE"
     [ "$status" -eq 0 ]
-    grep -q "^runuser -u $WEB_USER -- setsid -w $STUBS/wp --path=$WPROOT core update-db\$" "$CALLS"
-    grep -q "^runuser -u $WEB_USER -- setsid -w $STUBS/wp --path=$WPROOT core verify-checksums\$" "$CALLS"
-    grep -q "^runuser -u $WEB_USER -- setsid -w $STUBS/wp --path=$WPROOT language core update\$" "$CALLS"
-    grep -q "^runuser -u $WEB_USER -- setsid -w $STUBS/wp --path=$WPROOT option update keel_core_version 7.2\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www setsid -w $STUBS/wp --path=$WPROOT core update-db\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www setsid -w $STUBS/wp --path=$WPROOT core verify-checksums\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www setsid -w $STUBS/wp --path=$WPROOT language core update\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www setsid -w $STUBS/wp --path=$WPROOT option update keel_core_version 7.2\$" "$CALLS"
     run ! grep -q "^wp --path=$WPROOT.*--allow-root" "$CALLS"
 }
 
 @test "the database of a multisite network is upgraded for the whole network" {
-    KEEL_TEST_MULTISITE=0 run "$UPDATE"
+    touch "$S/multisite"
+    run "$UPDATE"
     [ "$status" -eq 0 ]
     grep -q "core update-db --network\$" "$CALLS"
 }
@@ -379,16 +384,20 @@ _request() {
     [ ! -e "$STATE/status.json.new" ]
 }
 
-@test "plugin code runs with no terminal and a time limit" {
+@test "plugin code runs with no terminal, no environment of root, no lock and a time limit" {
     run "$UPDATE"
     [ "$status" -eq 0 ]
-    grep -q "^runuser -u $WEB_USER -- setsid -w " "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www setsid -w " "$CALLS"
+    run ! grep -q "web wp has the lock fd" "$CALLS"
+    run ! grep -q "web wp has root's environment" "$CALLS"
     run ! grep -q "^runuser -u $WEB_USER -- $STUBS/wp" "$CALLS"
-    grep -qF 'timeout 900 runuser -u "$WP_USER" -- setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null' "$UPDATE"
+    grep -qF 'timeout -k 30 900 runuser -u "$WP_USER" -- \' "$UPDATE"
+    grep -qF 'setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null 9>&-' "$UPDATE"
 }
 
 @test "the log shown to the operator has no control characters" {
-    KEEL_TEST_NOISY=1 run "$UPDATE"
+    touch "$S/noisy"
+    run "$UPDATE"
     [ "$status" -eq 0 ]
     grep -q $'\033' "$STATE/update.log"
     [[ "$output" == *"plugin ]0;evil says"* ]]

@@ -87,11 +87,15 @@ root_wp() {
 }
 
 # web_wp ARGS: wp-cli as the web user, for everything that loads WordPress
-# (and so the plugins). In a session of its own and with no standard input,
-# so plugin code cannot reach the terminal of root over SSH; at most 15
-# minutes, so a plugin cannot hold the update and the maintenance mode.
+# (and so the plugins). In a session of its own, with no standard input, an
+# empty environment and without the lock (fd 9), so plugin code cannot reach
+# the terminal of root over SSH, read root's environment, or hold the lock
+# in a daemon; at most 15 minutes, then killed, so a plugin cannot hold the
+# update and the maintenance mode.
 web_wp() {
-    timeout 900 runuser -u "$WP_USER" -- setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null
+    timeout -k 30 900 runuser -u "$WP_USER" -- \
+        env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www \
+        setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null 9>&-
 }
 
 # is_primary: keel does not call this node a replica and the database
