@@ -19,5 +19,11 @@
 # 2026-11-05, a machine that waited for keel-init). The job waits for the
 # mark 40wordpress writes when the site is ready (WORDPRESS_READY of
 # lib/wordpress.sh).
+#
+# While keel-wordpress-update updates the core, it holds the job: the job
+# does not start while /var/lib/keel-wordpress/cron-hold exists, and it runs
+# with a shared lock on /var/lib/keel-wordpress/cron.lock, which the update
+# takes exclusive before it copies the database. The maintenance mode of
+# WordPress stops only web requests, not wp-cli (decision 0107).
 MAILTO=root
-*/5 * * * * www-data [ -e /var/www/.keel-wordpress-ready ] && ! grep -qx role=replica /var/lib/keel/role 2>/dev/null && [ "$(/usr/local/bin/wp --path=/var/www/wordpress eval 'echo (int) $GLOBALS["wpdb"]->get_var("SELECT @@global.read_only");' 2>/dev/null)" = 0 ] && /usr/local/bin/wp --path=/var/www/wordpress cron event run --due-now --quiet
+*/5 * * * * www-data [ -e /var/www/.keel-wordpress-ready ] && [ ! -e /var/lib/keel-wordpress/cron-hold ] && ! grep -qx role=replica /var/lib/keel/role 2>/dev/null && [ "$(/usr/local/bin/wp --path=/var/www/wordpress eval 'echo (int) $GLOBALS["wpdb"]->get_var("SELECT @@global.read_only");' 2>/dev/null)" = 0 ] && flock -n -s /var/lib/keel-wordpress/cron.lock /usr/local/bin/wp --path=/var/www/wordpress cron event run --due-now --quiet

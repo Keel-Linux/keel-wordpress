@@ -19,12 +19,36 @@ defined('ABSPATH') || exit;
 
 const KEEL_CORE_UPDATE_REQUEST = '/var/lib/keel-wordpress/requests/core-update.json';
 const KEEL_CORE_UPDATE_STATUS = '/var/lib/keel-wordpress/status.json';
+const KEEL_CORE_UPDATE_CRON_HOLD = '/var/lib/keel-wordpress/cron-hold';
 const KEEL_CORE_UPDATE_VERSION = '/^[0-9]{1,3}\.[0-9]{1,3}(\.[0-9]{1,3})?$/';
 const KEEL_CORE_UPDATE_HOW = 'On this server, Keel updates the WordPress core as root. The Update button sends a request. Keel accepts only the latest official release, saves the database and the core files, updates, verifies the checksums and restores the file permissions. If a step fails, Keel puts the saved copy back. Maintenance and security releases install automatically once a day. Over SSH, the command is keel-wordpress-update (as root).';
 
 // WordPress itself never updates the core in the background here. Keel's
 // timer does that, as root (wp-config.php also sets WP_AUTO_UPDATE_CORE).
 add_filter('auto_update_core', '__return_false');
+
+// While Keel updates the core, the scheduled tasks of WordPress wait: the
+// maintenance mode stops web requests only, and a task that writes after the
+// copy of the database would be lost if Keel put the copy back. The cron job
+// of the system checks the same file; this stops a cron run that started
+// another way (wp-cron.php, or wp cron event run by hand).
+if (file_exists(KEEL_CORE_UPDATE_CRON_HOLD)) {
+    $keel_cron_wait = 'Keel updates the WordPress core now; the scheduled tasks wait.';
+    $keel_wp_cli = defined('WP_CLI') && WP_CLI && class_exists('WP_CLI');
+    if (defined('DOING_CRON') && DOING_CRON) {
+        // wp cron event run sets DOING_CRON before WordPress loads.
+        if ($keel_wp_cli) {
+            WP_CLI::error($keel_cron_wait);
+        }
+        exit;
+    }
+    if ($keel_wp_cli) {
+        WP_CLI::add_hook('before_invoke:cron event run', function () use ($keel_cron_wait) {
+            WP_CLI::error($keel_cron_wait);
+        });
+    }
+    unset($keel_wp_cli);
+}
 
 /**
  * keel_core_update_request VERSION USER: write the request. Returns
@@ -102,6 +126,10 @@ function keel_core_update_sentence($status)
             return sprintf('The update of WordPress from %s to %s stopped before it changed anything. %s', $from, $to, $message);
         case 'failed':
             return sprintf('The update of WordPress from %s to %s failed, and Keel could not put everything back. Ask the administrator of the server. %s', $from, $to, $message);
+        case 'held':
+            return sprintf('The update of WordPress from %s to %s failed after the upgrade of the database, and something else wrote to the database since. Keel kept that write and did not put the saved copy back. The site stays in maintenance until the administrator of the server decides. %s', $from, $to, $message);
+        case 'kept':
+            return 'The administrator of the server ended a held update and kept the site as it is. ' . $message;
         case 'refused':
             return 'Keel refused the update request. ' . $message;
         default:
@@ -130,7 +158,7 @@ function keel_core_update_notice()
     $log = '';
     if ($status !== null) {
         $lines[] = keel_core_update_sentence($status);
-        if (in_array($status['state'], array('stopped', 'restored', 'failed', 'refused'), true)) {
+        if (in_array($status['state'], array('stopped', 'restored', 'failed', 'refused', 'held', 'kept'), true)) {
             $class = 'notice-error';
         } elseif ($status['state'] === 'done' && $class !== 'notice-error') {
             $class = 'notice-success';

@@ -252,14 +252,36 @@ work, and Keel updates the core as root (decision 0107 of the handbook):
 
 Each update first downloads the release as root into a directory only
 root can write and verifies it against the checksums of WordPress, while
-the site runs. Then it puts the site in maintenance mode, saves the
-database and the core files, puts the release in place, restores the
-ownership boundary, upgrades the database (``wp core update-db``), updates
-the core translations (``wp language core update``) and verifies the
-checksums again. If the download or the save fails, nothing was changed
-(state "stopped"). If a later step fails, the saved database and core files
-are put back (state "restored"). Root runs no code that the web server can write: everything that
+the site runs. Then it puts the site in maintenance mode, holds the cron
+job of WordPress and waits until no wp-cli process of the web server runs
+(the maintenance mode stops web requests only). Then it saves the database
+and the core files, puts the release in place, restores the ownership
+boundary, upgrades the database (``wp core update-db``), updates the core
+translations (``wp language core update``) and verifies the checksums
+again. Root runs no code that the web server can write: everything that
 loads WordPress, and so the plugins, runs as the web user.
+
+No write is lost without a word. A checksum of the database is taken
+before the copy, before the upgrade of the database and after it:
+
+- If the download, the wait or the save fails, nothing was changed (state
+  "stopped").
+- If a step before the upgrade of the database fails, or something wrote
+  to the database since the copy, only the core files are put back and the
+  database is not touched (state "restored").
+- If a step after the upgrade fails and nothing else wrote, the saved
+  database and core files are put back (state "restored").
+- If a step after the upgrade fails and something else wrote (or the
+  database could not be checked), Keel does not put the saved database
+  back: that would lose the write. The site stays in maintenance and the
+  cron job stays held (state "held"), and the timers and the button do
+  nothing until the administrator decides over SSH::
+
+      keel-wordpress-update --held-restore   # put the saved copy back
+      keel-wordpress-update --held-keep      # keep the site as it is
+
+A restored run ends with success for systemd: the status, wp-admin and the
+mail to root say what happened. Over SSH it ends with an error.
 
 On a cloud pair, update the primary. The replica refuses the request, and
 ``keel-wordpress-update-follow.timer`` gives it the core version of the
@@ -280,7 +302,9 @@ run::
 
     keel-wordpress-update --setup
 
-It makes the request directory, installs the must-use plugins, removes
+Copy ``overlay/etc/cron.d/wordpress-cron`` too, owned by root: the new cron
+job of WordPress waits while an update holds it, and ``--setup`` makes its
+lock. The setup makes the request directory, installs the must-use plugins, removes
 ``AUTOMATIC_UPDATER_DISABLED`` from ``wp-config.php``, puts the ownership
 boundary back and enables the units. The old ``keel-wordpress-update`` gave
 ``wp-content/upgrade-temp-backup`` and all in it to root, and then every

@@ -18,15 +18,25 @@
 #   keel-wordpress-update --setup    an existing node: wp-config.php, the
 #                                    must-use plugins, the directories and the
 #                                    units of this version of the appliance
+#   keel-wordpress-update --held-restore | --held-keep
+#                                    the administrator ends an update that
+#                                    Keel held (see below)
 #
 # An update: the target must be the latest release or the latest release of
-# the installed branch, as api.wordpress.org says; the database and the core
-# files are saved; the new core is downloaded as root into a directory only
-# root can write and verified against the checksums of WordPress; it
-# replaces the old core; the ownership boundary is put back; the database is
-# upgraded and the core translations are updated as the web user; the
-# checksums are verified again. If a step fails, the saved database and core
-# files are put back.
+# the installed branch, as api.wordpress.org says; the new core is
+# downloaded as root into a directory only root can write and verified
+# against the checksums of WordPress; the site goes into maintenance, the
+# cron job of WordPress is held and the wp-cli processes of the web user
+# end; the database and the core files are saved; the new core replaces the
+# old one; the ownership boundary is put back; the database is upgraded and
+# the core translations are updated as the web user; the checksums are
+# verified again.
+#
+# No write is lost without a word. A failure before the upgrade of the
+# database puts back the core files only. A failure after it puts back the
+# saved database only when a checksum of the database shows that nothing
+# else wrote after the upgrade; else the update is "held": the site stays in
+# maintenance, and the administrator chooses --held-restore or --held-keep.
 #
 # No code that the web user can write runs as root. wp-cli runs as root only
 # for `core download` and `core verify-checksums`, which run before
@@ -95,7 +105,7 @@ root_wp() {
 web_wp() {
     timeout -k 30 900 runuser -u "$WP_USER" -- \
         env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www \
-        setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null 9>&-
+        setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null 8>&- 9>&-
 }
 
 # is_primary: keel does not call this node a replica and the database
@@ -163,6 +173,19 @@ tell() {
 # for a link to /etc/shadow between the walk of find and the chmod. chown
 # -h does not follow a link.
 RUNTIME_DIRS="uploads cache upgrade upgrade-temp-backup plugins themes languages"
+# The cron job of WordPress (/etc/cron.d/wordpress-cron) does not start while
+# CRON_HOLD exists, and runs with a shared lock on CRON_LOCK, which the
+# executor takes exclusive. QUIET_WAIT: how long (seconds) the executor waits
+# for the cron job and the other wp-cli processes of the web user to end.
+CRON_HOLD="$STATE/cron-hold"
+CRON_LOCK="$STATE/cron.lock"
+QUIET_WAIT=${KEEL_TEST_QUIET_WAIT:-600}
+HELD="$WORK/held"
+# The return code of an update or a follow that put the saved copy back.
+RESTORED=3
+# The time in .maintenance: WordPress ignores one 10 minutes old, and an
+# update can take longer (the units allow 45 minutes).
+MAINTENANCE_AHEAD=3600
 # The uid that owns what the old command left (a test hook).
 ROOT_UID=${KEEL_TEST_ROOT_UID:-0}
 # clear_old_backup: the keel-wordpress-update of 19.0-26 and older gave
@@ -231,9 +254,14 @@ save_core() {
 }
 
 # put_back: the saved database and core files, then the boundary.
-put_back() {
+# put_back_database: the saved database.
+put_back_database() {
+    mysql "$(db_name)" < "$WORK/saved/database.sql"
+}
+
+# put_back_files: the saved core files.
+put_back_files() {
     local ok=0 name
-    mysql "$(db_name)" < "$WORK/saved/database.sql" || ok=1
     for name in "$WPROOT"/* "$WPROOT"/.[!.]*; do
         [ -e "$name" ] || continue
         [ "${name##*/}" = wp-content ] && continue
@@ -275,9 +303,50 @@ php_reload() {
     systemctl reload 'php*-fpm.service' || echo "warning: PHP-FPM was not reloaded"
 }
 
+# maintenance_on [SECONDS]: the site answers 503 for SECONDS from now
+# (MAINTENANCE_AHEAD by default).
 maintenance_on() {
     # shellcheck disable=SC2016 # PHP, not shell
-    printf '<?php $upgrading = %s; ?>\n' "$(date +%s)" > "$WPROOT/.maintenance"
+    printf '<?php $upgrading = %s; ?>\n' "$(( $(date +%s) + ${1:-$MAINTENANCE_AHEAD} ))" \
+        > "$WPROOT/.maintenance"
+}
+
+# quiet: hold the cron job of WordPress and wait until it and every other
+# wp-cli process of the web user have ended. The web is in maintenance
+# already. Returns 1 when they do not end within QUIET_WAIT seconds.
+quiet() {
+    local waited=0
+    : > "$CRON_HOLD"
+    [ -e "$CRON_LOCK" ] || install -m 0644 /dev/null "$CRON_LOCK"
+    exec 8< "$CRON_LOCK"
+    flock -w "$QUIET_WAIT" 8 || return 1
+    while pgrep -u "$WP_USER" -f "$WP_CLI" >/dev/null; do
+        [ "$waited" -lt "$QUIET_WAIT" ] || return 1
+        sleep 1
+        waited=$((waited + 1))
+    done
+}
+
+# unquiet: the cron job of WordPress runs again.
+unquiet() {
+    exec 8<&-
+    rm -f "$CRON_HOLD"
+}
+
+# db_checksum: one checksum of every table of the database of WordPress.
+# The table names come from the database, which the web user can write:
+# each is quoted with its backticks doubled.
+db_checksum() {
+    local db tables list="" table
+    db=$(db_name)
+    [ -n "$db" ] || return 1
+    tables=$(mysql -N -B -e "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY table_name" "$db") \
+        || return 1
+    [ -n "$tables" ] || return 1
+    while IFS= read -r table; do
+        list+="${list:+, }\`${table//\`/\`\`}\`"
+    done <<< "$tables"
+    mysql -N -B -e "CHECKSUM TABLE $list" "$db" | sha256sum | cut -d ' ' -f 1
 }
 
 maintenance_off() {
@@ -294,9 +363,70 @@ stop() {
     tell "WordPress update $1 -> $2 stopped before it changed anything"
 }
 
-# update FROM TO SOURCE: the update of the primary. Returns 0 when done.
+# back FROM TO SOURCE WHAT MESSAGE: put back the saved copy, WHAT is "files"
+# (the database was not changed) or "all". Returns RESTORED, or 1 when the
+# copy could not be put back.
+back() {
+    local ok=0
+    echo "the update failed: putting the saved copy back ($4)"
+    if [ "$4" = all ]; then
+        put_back_database || ok=1
+    fi
+    put_back_files || ok=1
+    maintenance_off
+    unquiet
+    if [ "$ok" -eq 0 ]; then
+        status restored "$1" "$2" "$3" "$5 WordPress $1 runs again."
+        tell "WordPress update $1 -> $2 failed, the saved copy is back"
+        return "$RESTORED"
+    fi
+    status failed "$1" "$2" "$3" "See /var/lib/keel-wordpress/update.log."
+    tell "WordPress update $1 -> $2 failed and the copy could not be put back"
+    return 1
+}
+
+# hold FROM TO SOURCE MESSAGE: the saved database would undo a write that
+# came after the upgrade, so Keel does not put it back. The site stays in
+# maintenance and the cron job stays held until the administrator decides.
+hold() {
+    echo "held: $4"
+    maintenance_on 2000000000
+    : > "$HELD"
+    status held "$1" "$2" "$3" "$4 The site stays in maintenance. Over SSH, as root: keel-wordpress-update --held-restore puts the saved database and core files back (the write is lost); keel-wordpress-update --held-keep keeps the site as it is."
+    tell "WordPress update $1 -> $2 needs the administrator: $4"
+}
+
+# end_held MODE: the choice of the administrator for a held update.
+end_held() {
+    local from to
+    from=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["from"])' "$STATUS") \
+        || from=unknown
+    to=$(installed_version)
+    if [ "$1" = --held-keep ]; then
+        maintenance_off
+        unquiet
+        rm -f "$HELD"
+        status kept "$from" "$to" ssh "The administrator kept the site as it is."
+        tell "the held WordPress update was kept as it is"
+        return 0
+    fi
+    echo "putting the saved database and core files back"
+    if put_back_database && put_back_files; then
+        maintenance_off
+        unquiet
+        rm -f "$HELD"
+        status restored "$to" "$to" ssh "The administrator put the saved copy back. WordPress $(installed_version) runs again."
+        tell "the held WordPress update was put back"
+        return 0
+    fi
+    echo "the saved copy could not be put back; the update stays held"
+    return 1
+}
+
+# update FROM TO SOURCE: the update of the primary. Returns 0 when done,
+# RESTORED when the saved copy is back, 1 else.
 update() {
-    local from=$1 to=$2 source=$3 network=
+    local from=$1 to=$2 source=$3 network="" before after
     status running "$from" "$to" "$source" ""
     echo "updating WordPress from $from to $to ($source)"
     # First the release, while the site runs: a failure here changes nothing.
@@ -307,36 +437,51 @@ update() {
     if web_wp core is-installed --network >/dev/null 2>&1; then
         network=--network
     fi
-    # The dump is made in maintenance, so no write comes after it and is
-    # lost when it is put back.
+    # The copy is made in maintenance, with the cron job of WordPress held
+    # and no wp-cli process of the web user left: nothing writes after it.
     maintenance_on
-    if ! save; then
+    if ! quiet; then
         maintenance_off
+        unquiet
+        stop "$from" "$to" "$source" "The scheduled tasks of WordPress did not end within $QUIET_WAIT seconds."
+        return 1
+    fi
+    # The checksum before the copy: a write after it shows up below.
+    if ! before=$(db_checksum) || ! save; then
+        maintenance_off
+        unquiet
         stop "$from" "$to" "$source" "The database and the core files could not be saved."
         return 1
     fi
-    if swap && boundary && php_reload \
-        && web_wp core update-db $network \
-        && web_wp core verify-checksums; then
+    if ! { swap && boundary && php_reload; }; then
+        back "$from" "$to" "$source" files "The new core files could not be put in place. The database was not changed."
+        return
+    fi
+    if [ "$(db_checksum)" != "$before" ]; then
+        back "$from" "$to" "$source" files "Something wrote to the database during the maintenance, or Keel could not check it, so Keel did not upgrade it. The database was not changed."
+        return
+    fi
+    if ! web_wp core update-db $network; then
+        back "$from" "$to" "$source" all "The upgrade of the database failed."
+        return
+    fi
+    after=$(db_checksum) || after=""
+    if web_wp core verify-checksums; then
         # The translations are not a reason to put the old core back: a site
         # with old translations works, a site with the old core is the risk.
         web_wp language core update || echo "warning: the core translations were not updated"
         web_wp option update keel_core_version "$to" >/dev/null
         maintenance_off
+        unquiet
         status "done" "$from" "$to" "$source" ""
         tell "WordPress updated from $from to $to ($source)"
         return 0
     fi
-    echo "the update failed: putting the saved database and core files back"
-    if put_back; then
-        maintenance_off
-        status restored "$from" "$to" "$source" "WordPress $from runs again."
-        tell "WordPress update $from -> $to failed, the saved copy is back"
-    else
-        maintenance_off
-        status failed "$from" "$to" "$source" "See /var/lib/keel-wordpress/update.log."
-        tell "WordPress update $from -> $to failed and the copy could not be put back"
+    if [ -n "$after" ] && [ "$(db_checksum)" = "$after" ]; then
+        back "$from" "$to" "$source" all "The checksums of the new core files did not verify."
+        return
     fi
+    hold "$from" "$to" "$source" "The checksums of the new core files did not verify, and something wrote to the database after its upgrade (or Keel could not check it). Keel did not put the saved database back: that would lose the write."
     return 1
 }
 
@@ -370,10 +515,10 @@ follow() {
         echo "the replica keeps WordPress $from"
         status restored "$from" "$to" follow "The replica keeps WordPress $from."
         tell "the replica could not take WordPress $to, it keeps $from"
-    else
-        status failed "$from" "$to" follow "See /var/lib/keel-wordpress/update.log."
-        tell "the replica could not take WordPress $to and its old core could not be put back"
+        return "$RESTORED"
     fi
+    status failed "$from" "$to" follow "See /var/lib/keel-wordpress/update.log."
+    tell "the replica could not take WordPress $to and its old core could not be put back"
     return 1
 }
 
@@ -383,6 +528,7 @@ setup() {
     install -d -o root -g root -m 0755 "$STATE"
     install -d -o root -g "$WP_USER" -m 0730 "$STATE/requests"
     install -d -o root -g root -m 0700 "$WORK"
+    [ -e "$CRON_LOCK" ] || install -m 0644 /dev/null "$CRON_LOCK"
     install -d -o root -g root -m 0755 "$WPROOT/wp-content/mu-plugins"
     for name in "$MU_SOURCE"/*.php; do
         install -m 0644 "$name" "$WPROOT/wp-content/mu-plugins/${name##*/}"
@@ -426,6 +572,17 @@ if [ "$mode" = --setup ]; then
     exit 0
 fi
 
+case "$mode" in
+--held-restore | --held-keep)
+    [ -e "$HELD" ] || die "no update is held"
+    : > "$LOG"
+    rc=0
+    end_held "$mode" >> "$LOG" 2>&1 || rc=$?
+    tr -cd '\11\12\40-\176' < "$LOG"
+    exit "$rc"
+    ;;
+esac
+
 # A request is read, and removed, before anything else, so the path unit
 # does not start this service again for the same file.
 request_version="" request_user=""
@@ -437,11 +594,25 @@ if [ "$mode" = --request ]; then
     request_user=${request##*$'\n'}
 fi
 
+# An update that Keel held waits for the administrator. The timers and the
+# panel do nothing and leave its status in wp-admin.
+if [ -e "$HELD" ]; then
+    case "$mode" in
+    --request | --minor | --follow)
+        logger -t keel-wordpress-update -- "an update is held; nothing done ($mode)" || true
+        exit 0
+        ;;
+    esac
+    die "an earlier update is held and needs the administrator: see $STATUS, then run $me --held-restore (put the saved copy back) or $me --held-keep (keep the site as it is)"
+fi
+
 if [ "$mode" = --follow ]; then
     is_primary && exit 0
     : > "$LOG"
     rc=0
     follow >> "$LOG" 2>&1 || rc=$?
+    # A replica that kept its old core works: a warning, not a failed unit.
+    [ "$rc" -eq "$RESTORED" ] && rc=0
     exit "$rc"
 fi
 
@@ -512,5 +683,9 @@ if [ "$source" = ssh ]; then
     # The log holds what plugin code printed: no control character reaches
     # the terminal of root.
     tr -cd '\11\12\40-\176' < "$LOG"
+    [ "$rc" -eq "$RESTORED" ] && rc=1
 fi
+# For the units, a site that runs again on its saved copy is a warning (the
+# status, wp-admin and the mail say so), not a failed unit.
+[ "$rc" -eq "$RESTORED" ] && rc=0
 exit "$rc"

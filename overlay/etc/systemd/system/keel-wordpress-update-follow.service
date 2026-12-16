@@ -22,7 +22,6 @@ ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes
-ProtectProc=invisible
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 ProtectKernelTunables=yes

@@ -99,6 +99,22 @@ if [[ "\$*" == *"SELECT option_value FROM \\\`wp_options\\\` WHERE option_name =
     [ -n "\${KEEL_TEST_PRIMARY_VERSION:-}" ] && echo "\$KEEL_TEST_PRIMARY_VERSION"
     exit 0
 fi
+if [[ "\$*" == *"information_schema.tables"* ]]; then
+    if [ -e "$S/tables" ]; then cat "$S/tables"; else printf 'wp_options\nwp_posts\n'; fi
+    exit 0
+fi
+if [[ "\$*" == *"CHECKSUM TABLE"* ]]; then
+    n=\$(( \$(cat "$S/ck-n" 2>/dev/null || echo 0) + 1 ))
+    echo "\$n" > "$S/ck-n"
+    echo "mysql checksum \$n \$*" >> "$CALLS"
+    [ -e "$S/ck-fail" ] && [ "\$n" -ge "\$(cat "$S/ck-fail")" ] && exit 1
+    if [ -e "$S/checksums" ] && [ "\$n" -le "\$(wc -l < "$S/checksums")" ]; then
+        sed -n "\${n}p" "$S/checksums"
+    else
+        echo "wordpress.wp_options 1"
+    fi
+    exit 0
+fi
 if [[ "\$*" == *"@@global.read_only"* ]]; then
     [ -n "\${KEEL_TEST_NO_DB:-}" ] && exit 1
     echo "\${KEEL_TEST_READ_ONLY:-0}"
@@ -112,6 +128,8 @@ EOF
 #!/bin/bash
 echo "mysqldump \$*" >> "$CALLS"
 [ -e "$WPROOT/.maintenance" ] && echo "maintenance during the dump" >> "$CALLS"
+[ -e "$STATE/cron-hold" ] && echo "cron held during the dump" >> "$CALLS"
+flock -n "$STATE/cron.lock" true || echo "cron lock held during the dump" >> "$CALLS"
 echo "-- the dump"
 exit \${KEEL_TEST_MYSQLDUMP_CODE:-0}
 EOF
@@ -133,8 +151,12 @@ if [[ " \$* " != *" --allow-root "* ]]; then
     [ -e /proc/self/fd/9 ] && echo "web wp has the lock fd" >> "$CALLS"
     [ -n "\${KEEL_TEST_WPROOT:-}" ] && echo "web wp has root's environment" >> "$CALLS"
 fi
+if [[ " \$* " != *" --allow-root "* ]]; then
+    [ -e /proc/self/fd/8 ] && echo "web wp has the cron lock fd" >> "$CALLS"
+fi
 if [[ "\$*" == *"core update-db"* ]]; then
     [ -e "$WPROOT/.maintenance" ] && echo "maintenance during update-db" >> "$CALLS"
+    [ -e "$STATE/cron-hold" ] && echo "cron held during update-db" >> "$CALLS"
 fi
 # The pattern is a file: root's wp-cli runs with an empty environment.
 fail=\$(cat "$S/wp-fail" 2>/dev/null || true)
@@ -156,6 +178,18 @@ case "\$*" in
 esac
 exit 0
 EOF
+    # pgrep: the wp-cli processes of the web user. $S/pgrep-busy holds how
+    # many looks still find one ("always": every look).
+    cat > "$STUBS/pgrep" <<EOF
+#!/bin/bash
+echo "pgrep \$*" >> "$CALLS"
+busy=\$(cat "$S/pgrep-busy" 2>/dev/null || echo 0)
+[ "\$busy" = always ] && { echo 4242; exit 0; }
+[ "\$busy" -gt 0 ] || exit 1
+echo \$((busy - 1)) > "$S/pgrep-busy"
+echo 4242
+exit 0
+EOF
     chmod +x "$STUBS"/*
 
     PATH="$STUBS:$PATH"
@@ -164,6 +198,7 @@ EOF
     export KEEL_TEST_WP_CLI="$STUBS/wp" KEEL_TEST_STATE="$STATE"
     export KEEL_TEST_ROLE_FILE="$ROLE_FILE" KEEL_TEST_MU_SOURCE="$MU"
     export KEEL_TEST_HELPER="$REPO/overlay/usr/lib/keel-wordpress/update-helper.py"
+    export KEEL_TEST_QUIET_WAIT=20
 }
 
 _stub() {
@@ -393,7 +428,7 @@ _request() {
     run ! grep -q "web wp has root's environment" "$CALLS"
     run ! grep -q "^runuser -u $WEB_USER -- $STUBS/wp" "$CALLS"
     grep -qF 'timeout -k 30 900 runuser -u "$WP_USER" -- \' "$UPDATE"
-    grep -qF 'setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null 9>&-' "$UPDATE"
+    grep -qF 'setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null 8>&- 9>&-' "$UPDATE"
 }
 
 @test "the log shown to the operator has no control characters" {
@@ -815,8 +850,9 @@ _request() {
 @test "--follow keeps the old core when the release does not verify" {
     _fail "--path=$WPROOT core verify-checksums"
     KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.2 run "$UPDATE" --follow
-    # a replica that cannot keep up is a failure of the unit, seen by systemd
-    [ "$status" -eq 1 ]
+    # a replica that keeps its old core works: a warning in the status and
+    # the mail, not a failed unit
+    [ "$status" -eq 0 ]
     [ "$(_installed)" = 7.1.4 ]
     [ -e "$WPROOT/wp-admin/old-only.php" ]
     [ "$(_status state)" = restored ]
@@ -934,4 +970,255 @@ _request() {
     [ "$status" -eq 0 ]
     _chowned_to_root "$KEEL_TEST_WPROOT/index.php"
     run ! _chowned_to_root /etc
+}
+
+
+# --- no write is lost (2026-12-16, coordinator) ---------------------------------
+# The cron job of WordPress runs as the web user and does not see the
+# maintenance mode. So the executor holds it for the whole window, waits for
+# the wp-cli processes of the web user to end, and only then copies the
+# database. A copy is put back only when nothing else wrote after it.
+
+_checksums() {
+    printf '%s\n' "$@" > "$S/checksums"
+}
+
+@test "the cron job is held and quiet while the database is copied and upgraded" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -qx "cron held during the dump" "$CALLS"
+    grep -qx "cron lock held during the dump" "$CALLS"
+    grep -qx "cron held during update-db" "$CALLS"
+    [ ! -e "$STATE/cron-hold" ]
+    flock -n "$STATE/cron.lock" true
+}
+
+@test "the copy waits for the wp-cli processes of the web user to end" {
+    echo 2 > "$S/pgrep-busy"
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c "^pgrep -u $WEB_USER -f $STUBS/wp\$" "$CALLS")" -ge 3 ]
+    [ "$(_status state)" = done ]
+}
+
+@test "a wp-cli process that does not end stops the update before anything changes" {
+    echo always > "$S/pgrep-busy"
+    KEEL_TEST_QUIET_WAIT=1 run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = stopped ]
+    [[ "$(_status message)" == *"tasks of WordPress did not end"* ]]
+    run ! grep -q '^mysqldump' "$CALLS"
+    [ ! -e "$WPROOT/.maintenance" ]
+    [ ! -e "$STATE/cron-hold" ]
+    [ "$(_installed)" = 7.1.4 ]
+}
+
+@test "the copy waits for a cron run that holds the cron lock" {
+    install -m 0644 /dev/null "$STATE/cron.lock"
+    flock -s "$STATE/cron.lock" sleep 3 &
+    sleep 0.5
+    local start=$SECONDS elapsed
+    run "$UPDATE"
+    elapsed=$((SECONDS - start))
+    wait
+    [ "$status" -eq 0 ]
+    [ "$elapsed" -ge 2 ]
+}
+
+@test "the maintenance mode does not end by itself after 10 minutes" {
+    # WordPress ignores a .maintenance whose time is 10 minutes old.
+    cat > "$STUBS/mysqldump" <<EOF
+#!/bin/bash
+sed -n 's/.*= \([0-9]*\);.*/\1/p' "$WPROOT/.maintenance" > "$S/upgrading"
+echo "-- the dump"
+EOF
+    run "$UPDATE"
+    [ "$(cat "$S/upgrading")" -ge $(( $(date +%s) + 2400 )) ]
+}
+
+@test "a failure before update-db puts the core files back and leaves the database alone" {
+    # The new core files cannot be put in place (cp fails; the install
+    # stub copies with cp, so the cron lock is made first).
+    touch "$STATE/cron.lock"
+    cat > "$STUBS/cp" <<EOF
+#!/bin/bash
+exit 1
+EOF
+    chmod +x "$STUBS/cp"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = restored ]
+    [[ "$(_status message)" == *"The database was not changed."* ]]
+    run ! grep -q "^mysql wordpress\$" "$CALLS"
+    run ! grep -q "core update-db" "$CALLS"
+    [ "$(_installed)" = 7.1.4 ]
+    [ ! -e "$WPROOT/.maintenance" ]
+    [ ! -e "$STATE/cron-hold" ]
+}
+
+@test "a write after the copy and before update-db: no upgrade, the database is kept" {
+    _checksums "wordpress.wp_options 1" "wordpress.wp_options 2"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = restored ]
+    [[ "$(_status message)" == *"wrote to the database"* ]]
+    run ! grep -q "core update-db" "$CALLS"
+    run ! grep -q "^mysql wordpress\$" "$CALLS"
+    [ "$(_installed)" = 7.1.4 ]
+}
+
+@test "a database that cannot be checked before update-db: no upgrade, the database is kept" {
+    echo 2 > "$S/ck-fail"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = restored ]
+    run ! grep -q "core update-db" "$CALLS"
+    run ! grep -q "^mysql wordpress\$" "$CALLS"
+}
+
+@test "a database that cannot be checked before the copy stops the update" {
+    echo 1 > "$S/ck-fail"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = stopped ]
+    run ! grep -q '^mysqldump' "$CALLS"
+    [ ! -e "$STATE/cron-hold" ]
+}
+
+@test "a failure after update-db with no other write puts the copy back" {
+    _fail "--path=$WPROOT core verify-checksums"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = restored ]
+    grep -q "^mysql wordpress\$" "$CALLS"
+    [ "$(_installed)" = 7.1.4 ]
+}
+
+@test "a write after update-db: no automatic restore, the site stays in maintenance" {
+    _fail "--path=$WPROOT core verify-checksums"
+    _checksums "c 1" "c 1" "c 2" "c 3"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = held ]
+    [[ "$(_status message)" == *"--held-restore"*"--held-keep"* ]]
+    run ! grep -q "^mysql wordpress\$" "$CALLS"
+    [ -e "$WPROOT/.maintenance" ]
+    [ -e "$STATE/cron-hold" ]
+    [ -e "$STATE/work/held" ]
+    [ -s "$STATE/work/saved/database.sql" ]
+    grep -q "needs the administrator" "$S/mail"
+}
+
+@test "a database that cannot be checked after update-db: no automatic restore" {
+    _fail "--path=$WPROOT core verify-checksums"
+    echo 3 > "$S/ck-fail"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = held ]
+    run ! grep -q "^mysql wordpress\$" "$CALLS"
+}
+
+_held() {
+    _fail "--path=$WPROOT core verify-checksums"
+    _checksums "c 1" "c 1" "c 2" "c 3"
+    run "$UPDATE"
+    [ "$(_status state)" = held ]
+    rm -f "$S/wp-fail" "$S/checksums" "$S/ck-n"
+    : > "$CALLS"
+}
+
+@test "while an update is held, the timer and the panel do nothing and keep its status" {
+    _held
+    run "$UPDATE" --minor
+    [ "$status" -eq 0 ]
+    _request '{"action":"core-update","version":"7.2","user":1,"time":1765800000}'
+    run "$UPDATE" --request
+    [ "$status" -eq 0 ]
+    [ "$(_status state)" = held ]
+    run ! grep -q "core download" "$CALLS"
+    [ ! -e "$STATE/requests/core-update.json" ]
+}
+
+@test "while an update is held, the operator is told what to do" {
+    _held
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"--held-restore"* ]]
+}
+
+@test "--held-restore puts the saved copy back and ends the maintenance" {
+    _held
+    run "$UPDATE" --held-restore
+    [ "$status" -eq 0 ]
+    grep -q "^mysql wordpress\$" "$CALLS"
+    [ "$(_installed)" = 7.1.4 ]
+    [ "$(_status state)" = restored ]
+    [ ! -e "$WPROOT/.maintenance" ]
+    [ ! -e "$STATE/cron-hold" ]
+    [ ! -e "$STATE/work/held" ]
+}
+
+@test "--held-restore that cannot put the copy back keeps the hold" {
+    _held
+    KEEL_TEST_MYSQL_CODE=1 run "$UPDATE" --held-restore
+    [ "$status" -eq 1 ]
+    [ -e "$STATE/work/held" ]
+    [ -e "$WPROOT/.maintenance" ]
+}
+
+@test "--held-keep keeps the site as it is and ends the maintenance" {
+    _held
+    run "$UPDATE" --held-keep
+    [ "$status" -eq 0 ]
+    run ! grep -q "^mysql wordpress\$" "$CALLS"
+    [ "$(_installed)" = 7.2 ]
+    [ "$(_status state)" = kept ]
+    [ ! -e "$WPROOT/.maintenance" ]
+    [ ! -e "$STATE/cron-hold" ]
+    [ ! -e "$STATE/work/held" ]
+}
+
+@test "--held-restore and --held-keep refuse when no update is held" {
+    run "$UPDATE" --held-restore
+    [ "$status" -eq 1 ]
+    run "$UPDATE" --held-keep
+    [ "$status" -eq 1 ]
+}
+
+# A restored run is a warning, not a failed unit forever: the status and
+# the mail say what happened.
+@test "a restored run of the units ends with success for systemd" {
+    _fail "--path=$WPROOT core verify-checksums"
+    _request '{"action":"core-update","version":"7.2","user":1,"time":1765800000}'
+    run "$UPDATE" --request
+    [ "$status" -eq 0 ]
+    [ "$(_status state)" = restored ]
+    run "$UPDATE" --minor
+    [ "$status" -eq 0 ]
+    [ "$(_status state)" = restored ]
+}
+
+@test "a restored run over SSH still ends with an error for the operator" {
+    _fail "--path=$WPROOT core verify-checksums"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = restored ]
+}
+
+@test "a table name with a backtick cannot break out of the checksum query" {
+    printf 'wp_options\nevil`; DROP DATABASE wordpress; --\n' > "$S/tables"
+    run "$UPDATE"
+    grep -qF 'CHECKSUM TABLE `wp_options`, `evil``; DROP DATABASE wordpress; --`' "$CALLS"
+}
+
+@test "plugin code gets no cron lock" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    run ! grep -q "web wp has the cron lock fd" "$CALLS"
+}
+
+@test "--setup makes the cron lock the web user can read" {
+    run "$UPDATE" --setup
+    [ "$status" -eq 0 ]
+    grep -q "^install -m 0644 /dev/null $STATE/cron.lock\$" "$CALLS"
 }
