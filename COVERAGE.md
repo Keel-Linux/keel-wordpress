@@ -10,7 +10,7 @@ acceptance test of a recipe, docs/org-plan.md section 1).
 | --- | --- | --- | --- |
 | `overlay/usr/lib/inithooks/lib/wordpress.sh` | `tests/wordpress.bats` (59 tests) | 99.23 percent (129/130) under kcov | every function and every branch, and the role of the node, the schema statement, the statements of the database account and the replica rule |
 | `overlay/usr/lib/inithooks/firstboot.d/40wordpress` | `tests/hook.bats` (65 tests) | 98.84 percent (85/86) under kcov | the hook itself, run for real, on a primary, a standalone node and a replica; the account it gives its password by standard input; the deferral of a headless boot through inithooks' `lib/console.sh` (a stand-in), with and without `console_deferred` |
-| `overlay/usr/local/bin/keel-wp` | `tests/wrappers.bats` (25 tests) | 100 percent (8/8) under kcov | both cache branches, the quoting, the exit code it hands back, `DEBUG`, and the `turnkey-wp` link run for real |
+| `overlay/usr/local/bin/keel-wp` | `tests/wrappers.bats` (27 tests) | 100 percent (11/11) under kcov | both cache branches, the quoting, the exit code it hands back, `DEBUG`, and the `turnkey-wp` link run for real |
 | `overlay/usr/local/sbin/keel-wordpress-update` | `tests/wrappers.bats` (the same 25) | 100 percent (21/21) under kcov | both guards refused and satisfied, each wp-cli call made to fail, the whole ownership boundary, and the two names it must not take from the environment |
 | `tests/lib/boot-test-lib.sh` | `tests/boot-test.bats` (65 tests) | 98.73 percent (234/237) under kcov | parsing, addresses, deadlines, the container marks, every verdict, the status of each route of the site, and the image carrying none of the build time files, nothing of the stack check of lnmp and a signed apt source |
 | `bin/keel-project-packages` | `tests/project-packages.bats` (6 tests) | 100 percent (32/32) under kcov | shared with keel-lnmp: each project package is at the candidate of the Keel archive |
@@ -32,7 +32,7 @@ raised (decision 0006).
     kcov line coverage (threshold 97 percent):
      100.00  32/32  keel-project-packages
       98.00  49/50  keel-wordpress-image-check
-     100.00  8/8  keel-wp
+     100.00  11/11  keel-wp
       99.23  129/130  wordpress.sh
       98.84  85/86  40wordpress
      100.00  21/21  keel-wordpress-update

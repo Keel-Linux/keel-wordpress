@@ -131,6 +131,22 @@ _runuser_command() {
     [[ "$(_runuser_command)" == *"option get siteurl"* ]]
 }
 
+@test "keel-wp with no arguments gives wp-cli no arguments, not one empty argument" {
+    # printf '%q ' with no arguments prints '' once: wp-cli then reads an
+    # empty command and says "'' is not a registered wp command" where it
+    # should print its help.
+    run "$WP"
+    [ "$status" -eq 0 ]
+    [[ "$(_runuser_command)" != *"''"* ]]
+    [[ "$(_runuser_command)" == *"/usr/local/bin/wp --path='$WPROOT'" ]]
+}
+
+@test "keel-wp still passes one empty argument when the caller gives one" {
+    run "$WP" option get ''
+    [ "$status" -eq 0 ]
+    [[ "$(_runuser_command)" == *"option get ''"* ]]
+}
+
 @test "keel-wp quotes an argument that carries a space" {
     run "$WP" post create --post_title='TurnKey v19 acceptance' --porcelain
     [ "$status" -eq 0 ]
