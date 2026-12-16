@@ -1,0 +1,37 @@
+# The daily automatic update of the WordPress core to the latest release of
+# the installed branch (keel-wordpress-update --minor, decision 0107 of the
+# handbook): what WordPress does by default for maintenance and security
+# releases, here as root with the ownership boundary. A new major version
+# is never automatic. On a replica it does nothing.
+[Unit]
+Description=Keel: the latest maintenance and security release of the installed WordPress branch
+After=mariadb.service network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/www/.keel-wordpress-ready
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/keel-wordpress-update --minor
+TimeoutStartSec=45min
+WorkingDirectory=/
+UMask=0022
+# Root, with only what an update needs (no DynamicUser: a Keel rule).
+ProtectSystem=strict
+ReadWritePaths=/var/www /var/lib/keel-wordpress -/run/mysqld -/var/spool/postfix
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE

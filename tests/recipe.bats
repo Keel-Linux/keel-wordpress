@@ -287,3 +287,95 @@ PY
     awk '/^function keel_replica_refuse_upload/,/^}/' "$f" | grep -qF 'keel_replica_read_only()'
 }
 
+
+# --- the core update of wp-admin (decision 0107 of the handbook) ---------------
+# The Update button of wp-admin failed with "some files could not be copied":
+# the core is root owned (2026-12-16). The must-use plugin keel-core-update.php
+# turns the button into a request that the root units of Keel carry out.
+
+@test "recipe: the core update plugin is a must-use plugin of the image" {
+    f="$REPO/overlay/usr/share/keel-wordpress/mu-plugins/keel-core-update.php"
+    [ -f "$f" ]
+    code "$REPO/conf.d/main" | grep -qF 'install -D -m 0644 /usr/share/keel-wordpress/mu-plugins/keel-core-update.php'
+    grep -qF '"$WPROOT/wp-content/mu-plugins/keel-core-update.php"' "$REPO/conf.d/main"
+    grep -qF "defined('ABSPATH') || exit;" "$f"
+    # the build lints every must-use plugin with php -l
+    code "$REPO/conf.d/main" | grep -qF '/usr/share/keel-wordpress/mu-plugins/*.php; do'
+}
+
+@test "recipe: the button of wp-admin writes a request and runs nothing" {
+    f="$REPO/overlay/usr/share/keel-wordpress/mu-plugins/keel-core-update.php"
+    # before update-core.php does anything, only for the core actions
+    grep -qF "add_action('load-update-core.php', 'keel_core_update_intercept', 1);" "$f"
+    grep -qF "array('do-core-upgrade', 'do-core-reinstall')" "$f"
+    # the capability and the nonce of WordPress's own form
+    grep -qF "current_user_can('update_core')" "$f"
+    grep -qF "check_admin_referer('upgrade-core');" "$f"
+    # the version has the form of a release, the file is made, never replaced
+    grep -qF "const KEEL_CORE_UPDATE_VERSION = '/^[0-9]{1,3}\.[0-9]{1,3}(\.[0-9]{1,3})?\$/';" "$f"
+    grep -qF "@fopen(KEEL_CORE_UPDATE_REQUEST, 'x')" "$f"
+    grep -qF "'/var/lib/keel-wordpress/requests/core-update.json'" "$f"
+    # the four fields the root executor accepts, and nothing that runs code
+    grep -qF "'action' => 'core-update'," "$f"
+    run grep -nE '\b(exec|shell_exec|system|passthru|proc_open|popen)\s*\(' "$f"
+    [ "$status" -eq 1 ]
+}
+
+@test "recipe: WordPress never updates the core in the background" {
+    f="$REPO/overlay/usr/share/keel-wordpress/mu-plugins/keel-core-update.php"
+    grep -qF "add_filter('auto_update_core', '__return_false');" "$f"
+}
+
+@test "recipe: the notice escapes what it shows and is for administrators only" {
+    f="$REPO/overlay/usr/share/keel-wordpress/mu-plugins/keel-core-update.php"
+    grep -qF "add_action('admin_notices', 'keel_core_update_notice');" "$f"
+    grep -qF "add_action('network_admin_notices', 'keel_core_update_notice');" "$f"
+    grep -qF "array('dashboard', 'dashboard-network', 'update-core', 'update-core-network')" "$f"
+    grep -qF "echo '<p>' . esc_html(\$line) . '</p>';" "$f"
+    grep -qF "esc_html(\$log)" "$f"
+    grep -qF 'keel-wordpress-update (as root)' "$f"
+}
+
+@test "recipe: the request directory, the work directory and the units are made at build" {
+    code "$REPO/conf.d/main" | grep -qF 'install -d -o root -g "$WEB_USER" -m 0730 /var/lib/keel-wordpress/requests'
+    code "$REPO/conf.d/main" | grep -qF 'install -d -o root -g root -m 0700 /var/lib/keel-wordpress/work'
+    code "$REPO/conf.d/main" | grep -qF 'systemctl enable keel-wordpress-update.path keel-wordpress-update-minor.timer \'
+    code "$REPO/conf.d/main" | grep -qF '    keel-wordpress-update-follow.timer'
+}
+
+@test "recipe: the path unit starts the executor for the request file" {
+    u="$REPO/overlay/etc/systemd/system"
+    grep -qx 'PathExists=/var/lib/keel-wordpress/requests/core-update.json' "$u/keel-wordpress-update.path"
+    grep -qx 'Unit=keel-wordpress-update.service' "$u/keel-wordpress-update.path"
+    grep -qx 'ExecStart=/usr/local/sbin/keel-wordpress-update --request' "$u/keel-wordpress-update.service"
+    grep -qx 'ExecStart=/usr/local/sbin/keel-wordpress-update --minor' "$u/keel-wordpress-update-minor.service"
+    grep -qx 'ExecStart=/usr/local/sbin/keel-wordpress-update --follow' "$u/keel-wordpress-update-follow.service"
+}
+
+@test "recipe: the executor units are hardened and use no DynamicUser" {
+    for s in "$REPO"/overlay/etc/systemd/system/keel-wordpress-update*.service; do
+        run grep -q DynamicUser <(code "$s")
+        [ "$status" -eq 1 ]
+        grep -qx 'ProtectSystem=strict' "$s"
+        grep -qx 'ReadWritePaths=/var/www /var/lib/keel-wordpress -/run/mysqld -/var/spool/postfix' "$s"
+        grep -qx 'PrivateTmp=yes' "$s"
+        grep -qx 'ProtectHome=read-only' "$s"
+        grep -qx 'ConditionPathExists=/var/www/.keel-wordpress-ready' "$s"
+        grep -qx 'Type=oneshot' "$s"
+    done
+}
+
+@test "recipe: the maintenance releases are daily at a random time, the replica checks often" {
+    t="$REPO/overlay/etc/systemd/system"
+    grep -qx 'OnCalendar=daily' "$t/keel-wordpress-update-minor.timer"
+    grep -qx 'RandomizedDelaySec=6h' "$t/keel-wordpress-update-minor.timer"
+    grep -qx 'Persistent=true' "$t/keel-wordpress-update-minor.timer"
+    grep -qx 'OnUnitActiveSec=10min' "$t/keel-wordpress-update-follow.timer"
+}
+
+@test "recipe: the executor and its helper are in the image" {
+    [ -x "$REPO/overlay/usr/local/sbin/keel-wordpress-update" ]
+    [ -x "$REPO/overlay/usr/lib/keel-wordpress/update-helper.py" ]
+    grep -qF 'HELPER="${KEEL_TEST_HELPER:-/usr/lib/keel-wordpress/update-helper.py}"' \
+        "$REPO/overlay/usr/local/sbin/keel-wordpress-update"
+}

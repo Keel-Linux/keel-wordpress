@@ -1,0 +1,11 @@
+# Every ten minutes: a replica with an old core and a new database must not
+# wait long. When there is nothing to do, it is one read of the database.
+[Unit]
+Description=Keel: the replica follows the WordPress core version of the primary
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

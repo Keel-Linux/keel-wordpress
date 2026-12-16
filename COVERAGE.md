@@ -4,14 +4,16 @@ Standard: decisions 0003 (90 percent per repository, 95 for code the project
 writes) and 0004 (bats plus kcov for shell; a build and a boot on LXC as the
 acceptance test of a recipe, docs/org-plan.md section 1).
 
-## Measured 2026-11-05
+## Measured 2026-11-05, the core update rows 2026-12-16
 
 | File | Test | Lines | Note |
 | --- | --- | --- | --- |
 | `overlay/usr/lib/inithooks/lib/wordpress.sh` | `tests/wordpress.bats` (59 tests) | 99.23 percent (129/130) under kcov | every function and every branch, and the role of the node, the schema statement, the statements of the database account and the replica rule |
 | `overlay/usr/lib/inithooks/firstboot.d/40wordpress` | `tests/hook.bats` (65 tests) | 98.84 percent (85/86) under kcov | the hook itself, run for real, on a primary, a standalone node and a replica; the account it gives its password by standard input; the deferral of a headless boot through inithooks' `lib/console.sh` (a stand-in), with and without `console_deferred` |
-| `overlay/usr/local/bin/keel-wp` | `tests/wrappers.bats` (27 tests) | 100 percent (11/11) under kcov | both cache branches, the quoting, the exit code it hands back, `DEBUG`, and the `turnkey-wp` link run for real |
-| `overlay/usr/local/sbin/keel-wordpress-update` | `tests/wrappers.bats` (the same 25) | 100 percent (21/21) under kcov | both guards refused and satisfied, each wp-cli call made to fail, the whole ownership boundary, and the two names it must not take from the environment |
+| `overlay/usr/local/bin/keel-wp` | `tests/wrappers.bats` (18 tests) | 100 percent (11/11) under kcov | both cache branches, the quoting, the exit code it hands back, `DEBUG`, and the `turnkey-wp` link run for real |
+| `overlay/usr/local/sbin/keel-wordpress-update` | `tests/core-update.bats` (61 tests) | 98.92 percent (184/186) under kcov | the root executor of decision 0107: the guards, the operator, the request of wp-admin (valid, refused, forged, a link, a directory, a replica), the daily timer, the replica that follows the primary, `--setup`, each step made to fail and the saved copy put back, the boundary, and the names it must not take from the environment. The two lines not run: the branch where a replica cannot put its old core back either (it needs `tar` to fail after it succeeded) |
+| `overlay/usr/lib/keel-wordpress/update-helper.py` | `tests/test_update_helper.py` (23 unittest tests), run by `tests/update-helper.bats` (5 tests) | 95 percent of statements and branches under coverage.py (`python3 -m coverage run --branch -m unittest`) | the JSON of the executor: the two targets from api.wordpress.org, the version order, the request (link, directory, size, fields, action, version, user), the status; the 5 lines not measured are the `__main__` block, which `update-helper.bats` runs |
+| `overlay/usr/share/keel-wordpress/mu-plugins/keel-core-update.php` | `tests/recipe.bats` (4 tests) and the real test of 0107 | integration only | the button writes the request only for the core actions, with the capability and the nonce of WordPress, and runs no command; the notice escapes what it shows; `conf.d/main` has PHP lint every must-use plugin |
 | `tests/lib/boot-test-lib.sh` | `tests/boot-test.bats` (65 tests) | 98.73 percent (234/237) under kcov | parsing, addresses, deadlines, the container marks, every verdict, the status of each route of the site, and the image carrying none of the build time files, nothing of the stack check of lnmp and a signed apt source |
 | `bin/keel-project-packages` | `tests/project-packages.bats` (6 tests) | 100 percent (32/32) under kcov | shared with keel-lnmp: each project package is at the candidate of the Keel archive |
 | `bin/keel-wordpress-image-check` | `tests/image-check.bats` (24 tests) | 98.00 percent (49/50) under kcov | the build time check of the image: no Apache, sockets masked, PHP-FPM enabled, no `wp-config.php`, no schema, no cron job through the web server, nothing of the stack check of lnmp |
@@ -23,8 +25,8 @@ acceptance test of a recipe, docs/org-plan.md section 1).
 | `conf.d/main` | the build | integration only | build time script, 0004 pragmatic limits |
 | `tests/boot-test.sh` | itself | integration only | the thin main of the acceptance test: keel and LXC as root |
 
-Total over the seven measured shell files: all above **97 percent**, 329 bats
-tests, none failing. `tests/coverage.sh` fails below `COVERAGE_THRESHOLD`,
+Total over the seven measured shell files: all above **97 percent**, 421 bats
+tests, none failing (2026-12-16). `tests/coverage.sh` fails below `COVERAGE_THRESHOLD`,
 which the workflow sets to **97**, the lowest measured file. It is only ever
 raised (decision 0006).
 
@@ -35,7 +37,7 @@ raised (decision 0006).
      100.00  11/11  keel-wp
       99.23  129/130  wordpress.sh
       98.84  85/86  40wordpress
-     100.00  21/21  keel-wordpress-update
+      98.92  184/186  keel-wordpress-update
       98.73  234/237  boot-test-lib.sh
 
 The move to nginx removed four measured files of the old recipe: the archive

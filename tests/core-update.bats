@@ -1,0 +1,728 @@
+#!/usr/bin/env bats
+# Unit tests of overlay/usr/local/sbin/keel-wordpress-update, the one root
+# executor of every core update of this appliance (decision 0107 of the
+# handbook): the operator over SSH, the request of the Update button of
+# wp-admin, the daily timer of the maintenance releases, the replica that
+# follows the primary, and --setup for an existing node.
+#
+# The script is executed for real against a scratch tree. What it hands to
+# another program is a stub first in PATH that writes a line per call into a
+# log the tests read: wp-cli (KEEL_TEST_WP_CLI), runuser, curl, mysql,
+# mysqldump, chown, install, id, logger, sendmail and systemctl. tar, cp,
+# sed, flock and python3 are the real ones. No test needs root, a web
+# server, a database or a network.
+#
+# The web user is a sentinel that no account on the machine can be called,
+# so an assertion on it cannot be satisfied by the test runner's own user.
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+    REPO="$BATS_TEST_DIRNAME/.."
+    UPDATE="$REPO/overlay/usr/local/sbin/keel-wordpress-update"
+
+    S="$BATS_TEST_TMPDIR"
+    CALLS="$S/calls"
+    : > "$CALLS"
+    WEB_USER=keel-test-web-user
+
+    WPROOT="$S/wordpress"
+    mkdir -p "$WPROOT/wp-admin" "$WPROOT/wp-includes" "$WPROOT/wp-content/plugins/akismet"
+    _version 7.1.4
+    echo old > "$WPROOT/wp-admin/old-only.php"
+    : > "$WPROOT/index.php"
+    echo plugin > "$WPROOT/wp-content/plugins/akismet/akismet.php"
+    cat > "$WPROOT/wp-config.php" <<'EOF'
+<?php
+define('DB_NAME', 'wordpress');
+define('DISABLE_WP_CRON', true);
+define('AUTOMATIC_UPDATER_DISABLED', true);
+define('WP_AUTO_UPDATE_CORE', false);
+EOF
+
+    STATE="$S/state"
+    mkdir -p "$STATE/requests"
+    ROLE_FILE="$S/role"
+    MU="$S/mu-plugins"
+    mkdir -p "$MU"
+    echo '<?php // a' > "$MU/keel-core-update.php"
+    echo '<?php // b' > "$MU/keel-replica.php"
+
+    # What api.wordpress.org/core/stable-check/1.0/ answers: 7.2 is the
+    # latest, 7.1.5 the latest of the branch 7.1.
+    RELEASES="$S/releases.json"
+    echo '{"7.0.9":"insecure","7.1":"outdated","7.1.4":"outdated","7.1.5":"outdated","7.2":"latest"}' \
+        > "$RELEASES"
+
+    STUBS="$S/bin"
+    mkdir -p "$STUBS"
+    for name in chown logger; do
+        _stub "$name"
+    done
+    cat > "$STUBS/systemctl" <<EOF
+#!/bin/bash
+echo "systemctl \$*" >> "$CALLS"
+exit \${KEEL_TEST_SYSTEMCTL_CODE:-0}
+EOF
+    cat > "$STUBS/id" <<EOF
+#!/bin/bash
+echo "\${KEEL_TEST_UID:-0}"
+EOF
+    # install: logged, and it really makes the directory or copies the file,
+    # because the script then writes into them.
+    cat > "$STUBS/install" <<EOF
+#!/bin/bash
+echo "install \$*" >> "$CALLS"
+args=("\$@")
+last=\${args[-1]}
+if [[ " \$* " == *" -d "* ]]; then mkdir -p "\$last"; else cp "\${args[-2]}" "\$last"; fi
+exit \${KEEL_TEST_INSTALL_CODE:-0}
+EOF
+    cat > "$STUBS/runuser" <<EOF
+#!/bin/bash
+echo "runuser \$*" >> "$CALLS"
+while [ "\$1" != -- ]; do shift; done
+shift
+exec "\$@"
+EOF
+    cat > "$STUBS/curl" <<EOF
+#!/bin/bash
+echo "curl \$*" >> "$CALLS"
+[ -n "\${KEEL_TEST_CURL_FAIL:-}" ] && exit 22
+cat "$RELEASES"
+EOF
+    cat > "$STUBS/mysql" <<EOF
+#!/bin/bash
+if [[ "\$*" == *"@@global.read_only"* ]]; then
+    [ -n "\${KEEL_TEST_NO_DB:-}" ] && exit 1
+    echo "\${KEEL_TEST_READ_ONLY:-0}"
+    exit 0
+fi
+echo "mysql \$*" >> "$CALLS"
+cat > "$S/restored.sql"
+exit \${KEEL_TEST_MYSQL_CODE:-0}
+EOF
+    cat > "$STUBS/mysqldump" <<EOF
+#!/bin/bash
+echo "mysqldump \$*" >> "$CALLS"
+echo "-- the dump"
+exit \${KEEL_TEST_MYSQLDUMP_CODE:-0}
+EOF
+    cat > "$STUBS/sendmail" <<EOF
+#!/bin/bash
+echo "sendmail \$*" >> "$CALLS"
+cat >> "$S/mail"
+EOF
+    # wp-cli: logs each call (and, for a root call, its configuration and
+    # its directory), fails a call that matches the pattern of _fail, and acts
+    # the few answers the script reads.
+    cat > "$STUBS/wp" <<EOF
+#!/bin/bash
+echo "wp \$*" >> "$CALLS"
+if [[ " \$* " == *" --allow-root "* ]]; then
+    echo "wp-root config=\${WP_CLI_CONFIG_PATH-unset} cwd=\$PWD" >> "$CALLS"
+fi
+if [[ "\$*" == *"core update-db"* ]]; then
+    [ -e "$WPROOT/.maintenance" ] && echo "maintenance during update-db" >> "$CALLS"
+fi
+# The pattern is a file: root's wp-cli runs with an empty environment.
+fail=\$(cat "$S/wp-fail" 2>/dev/null || true)
+[[ -n "\$fail" && "\$*" == \$fail ]] && exit 1
+path= version=
+for arg in "\$@"; do
+    case "\$arg" in --path=*) path=\${arg#--path=} ;; --version=*) version=\${arg#--version=} ;; esac
+done
+case "\$*" in
+*"core download"*)
+    mkdir -p "\$path/wp-admin" "\$path/wp-includes" "\$path/wp-content/plugins"
+    echo new > "\$path/wp-admin/admin.php"
+    printf '<?php\n\$wp_version = %s;\n' "'\$version'" > "\$path/wp-includes/version.php"
+    echo new > "\$path/index.php"
+    echo stock > "\$path/wp-content/plugins/hello.php"
+    ;;
+*"core is-installed --network"*) exit \${KEEL_TEST_MULTISITE:-1} ;;
+*"option get keel_core_version"*)
+    [ -n "\${KEEL_TEST_PRIMARY_VERSION:-}" ] || exit 1
+    echo "\$KEEL_TEST_PRIMARY_VERSION"
+    ;;
+esac
+exit 0
+EOF
+    chmod +x "$STUBS"/*
+
+    PATH="$STUBS:$PATH"
+    export PATH
+    export KEEL_TEST_WPROOT="$WPROOT" KEEL_TEST_WP_USER="$WEB_USER"
+    export KEEL_TEST_WP_CLI="$STUBS/wp" KEEL_TEST_STATE="$STATE"
+    export KEEL_TEST_ROLE_FILE="$ROLE_FILE" KEEL_TEST_MU_SOURCE="$MU"
+    export KEEL_TEST_HELPER="$REPO/overlay/usr/lib/keel-wordpress/update-helper.py"
+}
+
+_stub() {
+    cat > "$STUBS/$1" <<EOF
+#!/bin/bash
+echo "$1 \$*" >> "$CALLS"
+exit 0
+EOF
+}
+
+_version() {
+    printf '<?php\n$wp_version = %s;\n' "'$1'" > "$WPROOT/wp-includes/version.php"
+}
+
+_installed() {
+    sed -n "s/^\$wp_version = '\(.*\)';\$/\1/p" "$WPROOT/wp-includes/version.php"
+}
+
+# _status FIELD: one field of the status wp-admin reads.
+_status() {
+    python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' \
+        "$STATE/status.json" "$1"
+}
+
+_fail() {
+    printf '%s' "$1" > "$S/wp-fail"
+}
+
+_request() {
+    printf '%s' "$1" > "$STATE/requests/core-update.json"
+}
+
+# --- the guards ---------------------------------------------------------------
+
+@test "keel-wordpress-update refuses a caller who is not root" {
+    KEEL_TEST_UID=1000 run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"keel-wordpress-update: must run as root"* ]]
+    run ! grep -q '^wp ' "$CALLS"
+}
+
+@test "keel-wordpress-update refuses a target that is not a WordPress" {
+    rm -f "$WPROOT/wp-includes/version.php"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"is not a WordPress installation"* ]]
+    run ! grep -q '^wp ' "$CALLS"
+    run ! grep -q '^chown ' "$CALLS"
+}
+
+@test "keel-wordpress-update refuses an option it does not know" {
+    run "$UPDATE" --everything
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"unknown option --everything"* ]]
+    run ! grep -q 'core download' "$CALLS"
+}
+
+@test "keel-wordpress-update stops when api.wordpress.org cannot be read" {
+    KEEL_TEST_CURL_FAIL=1 run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot read the releases of WordPress"* ]]
+    run ! grep -q 'core download' "$CALLS"
+}
+
+@test "keel-wordpress-update stops when api.wordpress.org names no latest release" {
+    echo '{"7.1.4":"outdated"}' > "$RELEASES"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    run ! grep -q 'core download' "$CALLS"
+}
+
+@test "keel-wordpress-update stops when version.php names no version" {
+    echo '<?php' > "$WPROOT/wp-includes/version.php"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot read the version"* ]]
+}
+
+# --- the operator over SSH ----------------------------------------------------
+
+@test "keel-wordpress-update with no argument updates to the latest release" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    [ "$(_installed)" = 7.2 ]
+    [ "$(_status state)" = done ]
+    [ "$(_status from)" = 7.1.4 ]
+    [ "$(_status to)" = 7.2 ]
+    [ "$(_status source)" = ssh ]
+    # the operator sees the log
+    [[ "$output" == *"updating WordPress from 7.1.4 to 7.2 (ssh)"* ]]
+}
+
+@test "the new core replaces the old one and wp-content is not touched" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$WPROOT/wp-admin/admin.php")" = new ]
+    # a file of the old core that the new release has not got is gone
+    [ ! -e "$WPROOT/wp-admin/old-only.php" ]
+    [ "$(cat "$WPROOT/wp-content/plugins/akismet/akismet.php")" = plugin ]
+    [ ! -e "$WPROOT/wp-content/plugins/hello.php" ]
+    grep -q "^define('DB_NAME', 'wordpress');" "$WPROOT/wp-config.php"
+}
+
+@test "the release is downloaded and verified by root in a directory only root writes" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -q "^wp --allow-root --path=$STATE/work/stage core download --version=7.2 --locale=en_US --skip-content\$" "$CALLS"
+    grep -q "^wp --allow-root --path=$STATE/work/stage core verify-checksums --version=7.2\$" "$CALLS"
+    grep -q "^install -d -m 0700 $STATE/work/stage\$" "$CALLS"
+}
+
+@test "root runs wp-cli only before WordPress loads, with no configuration file" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    # the only two root commands of wp-cli: download and verify-checksums
+    [ "$(grep '^wp --allow-root' "$CALLS" | grep -vc -e 'core download' -e 'core verify-checksums')" -eq 0 ]
+    [ "$(grep -c '^wp --allow-root' "$CALLS")" -eq 2 ]
+    [ "$(grep '^wp-root ' "$CALLS" | sort -u)" = "wp-root config=/dev/null cwd=$STATE/work" ]
+}
+
+@test "everything that loads WordPress runs as the web user" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -q "^runuser -u $WEB_USER -- $STUBS/wp --path=$WPROOT core update-db\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- $STUBS/wp --path=$WPROOT core verify-checksums\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- $STUBS/wp --path=$WPROOT language core update\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- $STUBS/wp --path=$WPROOT option update keel_core_version 7.2\$" "$CALLS"
+    run ! grep -q "^wp --path=$WPROOT.*--allow-root" "$CALLS"
+}
+
+@test "the database of a multisite network is upgraded for the whole network" {
+    KEEL_TEST_MULTISITE=0 run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -q "core update-db --network\$" "$CALLS"
+}
+
+@test "PHP-FPM is reloaded after the swap, so no old compiled file is served" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -q "^systemctl reload php\*-fpm.service\$" "$CALLS"
+}
+
+@test "a reload of PHP-FPM that fails is only a warning" {
+    KEEL_TEST_SYSTEMCTL_CODE=1 run "$UPDATE"
+    [ "$status" -eq 0 ]
+    [[ "$(_status log)" == *"warning: PHP-FPM was not reloaded"* ]]
+}
+
+@test "the site is in maintenance during the update and not after it" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -qx "maintenance during update-db" "$CALLS"
+    [ ! -e "$WPROOT/.maintenance" ]
+}
+
+@test "the database and the core files are saved before the update" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -q "^mysqldump --single-transaction --default-character-set=utf8mb4 wordpress\$" "$CALLS"
+    [ "$(cat "$STATE/work/saved/database.sql")" = "-- the dump" ]
+    tar -tf "$STATE/work/saved/core.tar" | grep -qx './wp-admin/old-only.php'
+    run ! grep -q 'wp-content' <(tar -tf "$STATE/work/saved/core.tar")
+}
+
+@test "keel-wordpress-update puts the ownership boundary back" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -q "^chown -R root:root $WPROOT\$" "$CALLS"
+    grep -q "^chown root:$WEB_USER $WPROOT/wp-config.php\$" "$CALLS"
+    [ "$(stat -c %a "$WPROOT/wp-config.php")" = 640 ]
+    [ "$(stat -c %a "$WPROOT/index.php")" = 644 ]
+    [ "$(stat -c %a "$WPROOT")" = 755 ]
+}
+
+@test "keel-wordpress-update leaves the runtime directories to the web server" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    for dir in uploads cache upgrade upgrade-temp-backup plugins themes languages; do
+        grep -q "^install -d -o $WEB_USER -g $WEB_USER -m 0755 $WPROOT/wp-content/$dir\$" \
+            "$CALLS"
+        grep -q "^chown -R $WEB_USER:$WEB_USER $WPROOT/wp-content/$dir\$" "$CALLS"
+    done
+}
+
+@test "the status is readable by the web user and written by root only" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -q "^chown root:$WEB_USER $STATE/status.json\$" "$CALLS"
+    [ "$(stat -c %a "$STATE/status.json")" = 640 ]
+    [[ "$(_status log)" == *"updating WordPress from 7.1.4 to 7.2"* ]]
+    [ ! -e "$STATE/status.json.new" ]
+}
+
+@test "the update is told to syslog and to root's mailbox" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -q "^logger -t keel-wordpress-update -- WordPress updated from 7.1.4 to 7.2 (ssh)\$" "$CALLS"
+    grep -q "^sendmail root\$" "$CALLS"
+    grep -q "^Subject: WordPress updated from 7.1.4 to 7.2 (ssh)\$" "$S/mail"
+}
+
+@test "keel-wordpress-update VERSION takes the latest release of the branch" {
+    run "$UPDATE" 7.1.5
+    [ "$status" -eq 0 ]
+    [ "$(_installed)" = 7.1.5 ]
+}
+
+@test "keel-wordpress-update VERSION refuses a version that is not the latest" {
+    run "$UPDATE" 7.0.9
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"WordPress 7.0.9 is not the latest release (7.2) or the latest release of the branch of 7.1.4 (7.1.5)"* ]]
+    [ "$(_status state)" = refused ]
+    [ "$(_installed)" = 7.1.4 ]
+    run ! grep -q 'core download' "$CALLS"
+}
+
+@test "keel-wordpress-update VERSION refuses an older version even when it is in the list" {
+    _version 7.2
+    echo '{"7.1.5":"latest","7.2":"outdated"}' > "$RELEASES"
+    run "$UPDATE" 7.1.5
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = refused ]
+    run ! grep -q 'core download' "$CALLS"
+}
+
+@test "keel-wordpress-update says so when the latest release is installed" {
+    _version 7.2
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"WordPress 7.2 is the latest release"* ]]
+    run ! grep -q 'core download' "$CALLS"
+    run ! grep -q '^mysqldump' "$CALLS"
+}
+
+@test "keel-wordpress-update refuses to update a replica" {
+    echo role=replica > "$ROLE_FILE"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"This node is the replica of a cloud pair"* ]]
+    [ "$(_status state)" = refused ]
+    run ! grep -q 'core download' "$CALLS"
+}
+
+@test "a node whose database is read only is a replica" {
+    KEEL_TEST_READ_ONLY=1 run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"replica"* ]]
+}
+
+@test "a node whose database cannot be asked is not updated" {
+    KEEL_TEST_NO_DB=1 run "$UPDATE"
+    [ "$status" -eq 1 ]
+    run ! grep -q 'core download' "$CALLS"
+}
+
+# --- a failure puts the saved copy back ---------------------------------------
+
+@test "a download that fails puts the saved database and core back" {
+    _fail '*core download*'
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = restored ]
+    [ "$(_installed)" = 7.1.4 ]
+    grep -q "^mysql wordpress\$" "$CALLS"
+    [ "$(cat "$S/restored.sql")" = "-- the dump" ]
+    [ ! -e "$WPROOT/.maintenance" ]
+    grep -q "failed, the saved copy is back" "$S/mail"
+}
+
+@test "a release that does not verify is never installed" {
+    _fail "--allow-root --path=$STATE/work/stage core verify-checksums --version=7.2"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = restored ]
+    [ "$(_installed)" = 7.1.4 ]
+    [ -e "$WPROOT/wp-admin/old-only.php" ]
+}
+
+@test "checksums that fail after the swap put the old core back" {
+    _fail "--path=$WPROOT core verify-checksums"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = restored ]
+    [ "$(_installed)" = 7.1.4 ]
+    [ -e "$WPROOT/wp-admin/old-only.php" ]
+    [ ! -e "$WPROOT/wp-admin/admin.php" ]
+    [ "$(cat "$WPROOT/wp-content/plugins/akismet/akismet.php")" = plugin ]
+    [[ "$(_status message)" == *"WordPress 7.1.4 runs again"* ]]
+}
+
+@test "a database upgrade that fails puts the saved copy back" {
+    _fail "*core update-db*"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = restored ]
+    grep -q "^mysql wordpress\$" "$CALLS"
+}
+
+@test "translations that do not update do not undo the update" {
+    _fail "*language core update*"
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    [ "$(_status state)" = done ]
+    [[ "$(_status log)" == *"warning: the core translations were not updated"* ]]
+}
+
+@test "a database that cannot be saved stops the update before anything changes" {
+    KEEL_TEST_MYSQLDUMP_CODE=1 run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = failed ]
+    [[ "$(_status message)" == *"nothing was changed"* ]]
+    run ! grep -q 'core download' "$CALLS"
+    [ ! -e "$WPROOT/.maintenance" ]
+}
+
+@test "a wp-config.php with no database name stops the update before anything changes" {
+    sed -i '/DB_NAME/d' "$WPROOT/wp-config.php"
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = failed ]
+    run ! grep -q '^mysqldump' "$CALLS"
+}
+
+@test "a copy that cannot be put back is a failure, said as one" {
+    _fail '*core download*'
+    KEEL_TEST_MYSQL_CODE=1 run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = failed ]
+    [[ "$(_status message)" == *"update.log"* ]]
+    grep -q "could not be put back" "$S/mail"
+}
+
+# --- the request of wp-admin ----------------------------------------------------
+
+@test "--request does nothing when there is no request" {
+    run "$UPDATE" --request
+    [ "$status" -eq 0 ]
+    [ ! -e "$STATE/status.json" ]
+    run ! grep -q 'curl' "$CALLS"
+}
+
+@test "--request updates to the version of a valid request and removes it" {
+    _request '{"action":"core-update","version":"7.2","user":1,"time":1765800000}'
+    run "$UPDATE" --request
+    [ "$status" -eq 0 ]
+    [ "$(_installed)" = 7.2 ]
+    [ ! -e "$STATE/requests/core-update.json" ]
+    [ "$(_status state)" = done ]
+    [ "$(_status source)" = "panel, user 1" ]
+}
+
+@test "--request reinstalls the installed release when it is the latest" {
+    _version 7.2
+    _request '{"action":"core-update","version":"7.2","user":1,"time":1765800000}'
+    run "$UPDATE" --request
+    [ "$status" -eq 0 ]
+    grep -q 'core download --version=7.2' "$CALLS"
+    [ "$(_status state)" = done ]
+}
+
+@test "--request refuses a version that is not the latest, and says so" {
+    _request '{"action":"core-update","version":"7.0.9","user":1,"time":1765800000}'
+    run "$UPDATE" --request
+    # an answer, not a failure of the service
+    [ "$status" -eq 0 ]
+    [ "$(_status state)" = refused ]
+    [ "$(_installed)" = 7.1.4 ]
+    [ ! -e "$STATE/requests/core-update.json" ]
+    run ! grep -q 'core download' "$CALLS"
+}
+
+@test "--request refuses a request that is not valid, without printing it" {
+    local bad
+    for bad in 'not json' \
+        '["core-update"]' \
+        '{"action":"core-update","version":"7.2","user":1}' \
+        '{"action":"core-update","version":"7.2","user":1,"time":1,"file":"/etc/shadow"}' \
+        '{"action":"plugin-update","version":"7.2","user":1,"time":1}' \
+        '{"action":"core-update","version":"7.2; rm -rf /","user":1,"time":1}' \
+        '{"action":"core-update","version":7.2,"user":1,"time":1}' \
+        '{"action":"core-update","version":"7.2","user":"1","time":1}' \
+        '{"action":"core-update","version":"7.2","user":true,"time":1}' \
+        '{"action":"core-update","version":"7.2","user":0,"time":1}' \
+        ''; do
+        _request "$bad"
+        run "$UPDATE" --request
+        [ "$status" -eq 0 ]
+        [ "$(_status state)" = refused ]
+        [[ "$(_status message)" == "The request was not valid: "* ]]
+        [ ! -e "$STATE/requests/core-update.json" ]
+    done
+    run ! grep -q 'core download' "$CALLS"
+    run ! grep -q 'rm -rf /' "$STATE/status.json"
+}
+
+@test "--request refuses a request that is too large" {
+    _request "$(head -c 2000 /dev/zero | tr '\0' x)"
+    run "$UPDATE" --request
+    [ "$(_status state)" = refused ]
+    [[ "$(_status message)" == *"too large"* ]]
+}
+
+@test "--request does not follow a link the web user put in place of the request" {
+    echo 'root:secret-hash:1:' > "$S/shadow"
+    ln -s "$S/shadow" "$STATE/requests/core-update.json"
+    run "$UPDATE" --request
+    [ "$status" -eq 0 ]
+    [ "$(_status state)" = refused ]
+    [ ! -L "$STATE/requests/core-update.json" ]
+    # the link is gone, the file it named is not, and nothing of it is shown
+    [ -e "$S/shadow" ]
+    run ! grep -q 'secret-hash' "$STATE/status.json"
+}
+
+@test "--request refuses a directory in place of the request" {
+    mkdir "$STATE/requests/core-update.json"
+    run "$UPDATE" --request
+    [ "$(_status state)" = refused ]
+}
+
+@test "--request on a replica is refused with the reason, and removed" {
+    echo role=replica > "$ROLE_FILE"
+    _request '{"action":"core-update","version":"7.2","user":1,"time":1765800000}'
+    run "$UPDATE" --request
+    [ "$status" -eq 0 ]
+    [ "$(_status state)" = refused ]
+    [ "$(_status to)" = 7.2 ]
+    [[ "$(_status message)" == *"Update WordPress on the primary node"* ]]
+    [ ! -e "$STATE/requests/core-update.json" ]
+}
+
+# --- the daily timer ------------------------------------------------------------
+
+@test "--minor takes the latest release of the branch, never the new major" {
+    run "$UPDATE" --minor
+    [ "$status" -eq 0 ]
+    [ "$(_installed)" = 7.1.5 ]
+    [ "$(_status source)" = automatic ]
+    grep -q "WordPress updated from 7.1.4 to 7.1.5 (automatic)" "$S/mail"
+}
+
+@test "--minor does nothing when the branch is up to date" {
+    _version 7.1.5
+    run "$UPDATE" --minor
+    [ "$status" -eq 0 ]
+    run ! grep -q 'core download' "$CALLS"
+    [ ! -e "$STATE/status.json" ]
+}
+
+@test "--minor does nothing on a replica, and says nothing" {
+    echo role=replica > "$ROLE_FILE"
+    run "$UPDATE" --minor
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ ! -e "$STATE/status.json" ]
+}
+
+# --- the replica follows the primary ----------------------------------------------
+
+@test "--follow does nothing on the primary" {
+    KEEL_TEST_PRIMARY_VERSION=7.2 run "$UPDATE" --follow
+    [ "$status" -eq 0 ]
+    run ! grep -q 'core download' "$CALLS"
+}
+
+@test "--follow takes the version the primary recorded, and touches no database" {
+    echo role=replica > "$ROLE_FILE"
+    KEEL_TEST_PRIMARY_VERSION=7.2 run "$UPDATE" --follow
+    [ "$status" -eq 0 ]
+    [ "$(_installed)" = 7.2 ]
+    [ "$(_status state)" = done ]
+    [ "$(_status source)" = follow ]
+    run ! grep -q '^mysqldump' "$CALLS"
+    run ! grep -q 'update-db' "$CALLS"
+    run ! grep -q 'option update' "$CALLS"
+    grep -q "^chown -R root:root $WPROOT\$" "$CALLS"
+}
+
+@test "--follow does nothing when the replica has the version of the primary" {
+    KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.1.4 run "$UPDATE" --follow
+    [ "$status" -eq 0 ]
+    run ! grep -q 'core download' "$CALLS"
+}
+
+@test "--follow does nothing when the primary recorded no version" {
+    KEEL_TEST_READ_ONLY=1 run "$UPDATE" --follow
+    [ "$status" -eq 0 ]
+    run ! grep -q 'core download' "$CALLS"
+}
+
+@test "--follow refuses a recorded version that is not a release of WordPress" {
+    KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.9 run "$UPDATE" --follow
+    run ! grep -q 'core download' "$CALLS"
+    grep -q "7.9 is not a release of WordPress" "$STATE/update.log"
+}
+
+@test "--follow refuses a recorded value that is not a version" {
+    KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION='7.2/../x' run "$UPDATE" --follow
+    run ! grep -q 'core download' "$CALLS"
+    grep -q "which is not a WordPress version" "$STATE/update.log"
+}
+
+@test "--follow keeps the old core when the release does not verify" {
+    _fail "--path=$WPROOT core verify-checksums"
+    KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.2 run "$UPDATE" --follow
+    # a replica that cannot keep up is a failure of the unit, seen by systemd
+    [ "$status" -eq 1 ]
+    [ "$(_installed)" = 7.1.4 ]
+    [ -e "$WPROOT/wp-admin/old-only.php" ]
+    [ "$(_status state)" = restored ]
+}
+
+# --- an existing node -----------------------------------------------------------
+
+@test "--setup makes the request directory the web user can write and not read" {
+    rm -rf "$STATE"
+    run "$UPDATE" --setup
+    [ "$status" -eq 0 ]
+    grep -q "^install -d -o root -g root -m 0755 $STATE\$" "$CALLS"
+    grep -q "^install -d -o root -g $WEB_USER -m 0730 $STATE/requests\$" "$CALLS"
+    grep -q "^install -d -o root -g root -m 0700 $STATE/work\$" "$CALLS"
+}
+
+@test "--setup installs the must-use plugins of the image" {
+    run "$UPDATE" --setup
+    [ "$status" -eq 0 ]
+    [ "$(cat "$WPROOT/wp-content/mu-plugins/keel-core-update.php")" = '<?php // a' ]
+    [ "$(cat "$WPROOT/wp-content/mu-plugins/keel-replica.php")" = '<?php // b' ]
+}
+
+@test "--setup turns the plugin, theme and translation updates of WordPress back on" {
+    run "$UPDATE" --setup
+    [ "$status" -eq 0 ]
+    run ! grep -q AUTOMATIC_UPDATER_DISABLED "$WPROOT/wp-config.php"
+    grep -qx "define('WP_AUTO_UPDATE_CORE', false);" "$WPROOT/wp-config.php"
+    grep -qx "define('DISABLE_WP_CRON', true);" "$WPROOT/wp-config.php"
+}
+
+@test "--setup refuses a wp-config.php that would let WordPress update the core" {
+    sed -i '/WP_AUTO_UPDATE_CORE/d' "$WPROOT/wp-config.php"
+    run "$UPDATE" --setup
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"does not set WP_AUTO_UPDATE_CORE to false"* ]]
+    run ! grep -q '^systemctl enable' "$CALLS"
+}
+
+@test "--setup enables the path unit and the two timers" {
+    run "$UPDATE" --setup
+    [ "$status" -eq 0 ]
+    grep -q '^systemctl daemon-reload$' "$CALLS"
+    grep -q '^systemctl enable --now keel-wordpress-update.path keel-wordpress-update-minor.timer keel-wordpress-update-follow.timer$' "$CALLS"
+}
+
+# --- the names that must not come from the caller's environment ----------------
+
+@test "USER in the environment does not decide who owns wp-content" {
+    # Reading `${USER:-www-data}` would take root's login environment, where
+    # USER is root, and hand every runtime directory to root:root.
+    USER=root run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -q "^chown -R $WEB_USER:$WEB_USER $WPROOT/wp-content/uploads\$" "$CALLS"
+    run ! grep -q '^chown -R root:root .*wp-content' "$CALLS"
+}
+
+@test "WPROOT in the environment does not decide what this script rewrites" {
+    WPROOT=/ WP_USER=root WP_CLI=/bin/true run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -q "^chown -R root:root $KEEL_TEST_WPROOT\$" "$CALLS"
+    run ! grep -qx 'chown -R root:root /' "$CALLS"
+}

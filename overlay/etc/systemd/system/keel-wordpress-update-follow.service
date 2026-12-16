@@ -1,0 +1,37 @@
+# On the replica of a cloud pair: wp-content replicates by Syncthing and the
+# database by replication, but the core files do not. When the primary
+# recorded a new core version (the option keel_core_version), the replica
+# downloads that release, verifies it and installs it (keel-wordpress-update
+# --follow, decision 0107 of the handbook). On the primary it does nothing.
+[Unit]
+Description=Keel: the replica takes the WordPress core version of the primary
+After=mariadb.service network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/www/.keel-wordpress-ready
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/keel-wordpress-update --follow
+TimeoutStartSec=45min
+WorkingDirectory=/
+UMask=0022
+# Root, with only what an update needs (no DynamicUser: a Keel rule).
+ProtectSystem=strict
+ReadWritePaths=/var/www /var/lib/keel-wordpress -/run/mysqld -/var/spool/postfix
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE

@@ -1,48 +1,427 @@
 #!/bin/bash
-# A supervised WordPress core update: update core, verify WordPress's own per
-# file checksums, and put the appliance's ownership boundary back afterwards
-# (README.rst). Automatic core updates are off in wp-config.php because an
-# unsupervised update does not restore that boundary.
+# The supervised update of the WordPress core, as root (decision 0107 of the
+# handbook). The core is root owned; the web server writes only
+# wp-content/{uploads,cache,upgrade,plugins,themes,languages}. This command
+# is the one executor of every core update of this appliance:
+#
+#   keel-wordpress-update [VERSION]  the operator over SSH: the latest
+#                                    release, or VERSION when it is allowed
+#   keel-wordpress-update --request  keel-wordpress-update.service: the
+#                                    request the Update button of wp-admin
+#                                    wrote (keel-core-update.php)
+#   keel-wordpress-update --minor    keel-wordpress-update-minor.timer: the
+#                                    latest release of the installed branch
+#   keel-wordpress-update --follow   keel-wordpress-update-follow.timer: the
+#                                    replica of a pair takes the core version
+#                                    of the primary (core files do not
+#                                    replicate, only wp-content does)
+#   keel-wordpress-update --setup    an existing node: wp-config.php, the
+#                                    must-use plugins, the directories and the
+#                                    units of this version of the appliance
+#
+# An update: the target must be the latest release or the latest release of
+# the installed branch, as api.wordpress.org says; the database and the core
+# files are saved; the new core is downloaded as root into a directory only
+# root can write and verified against the checksums of WordPress; it
+# replaces the old core; the ownership boundary is put back; the database is
+# upgraded and the core translations are updated as the web user; the
+# checksums are verified again. If a step fails, the saved database and core
+# files are put back.
+#
+# No code that the web user can write runs as root. wp-cli runs as root only
+# for `core download` and `core verify-checksums`, which run before
+# WordPress loads, with no configuration file and from a directory only root
+# can write. Everything that loads WordPress (and so the plugins) runs as
+# the web user.
 #
 # The Keel name is the real command; `turnkey-wordpress-update` beside it is a
-# symlink to this file (decision 0015 of the handbook). The refusals below name
-# whichever of the two the operator typed.
+# symlink to this file (decision 0015 of the handbook).
 set -euo pipefail
 
-# These three are constants of the appliance. They are readable from
-# KEEL_TEST_* only so tests/wrappers.bats can drive this script against a
-# scratch tree. The prefix is not decoration: this runs as root and rewrites
-# the owner and the mode of every file under its target, so the name that
-# chooses that target must not be one an operator could already be exporting
-# for something else. WPROOT is exactly such a name -- conf.d/main of this
-# repository uses it for this same path.
+# Constants of the appliance. They are readable from KEEL_TEST_* only so
+# tests/wrappers.bats can drive this script against a scratch tree. The
+# prefix is not decoration: this runs as root and rewrites the owner and the
+# mode of every file under its target, so the name that chooses that target
+# must not be one an operator could already be exporting for something else.
 WPROOT="${KEEL_TEST_WPROOT:-/var/www/wordpress}"
 WP_USER="${KEEL_TEST_WP_USER:-www-data}"
 WP_CLI="${KEEL_TEST_WP_CLI:-/usr/local/bin/wp}"
+STATE="${KEEL_TEST_STATE:-/var/lib/keel-wordpress}"
+ROLE_FILE="${KEEL_TEST_ROLE_FILE:-/var/lib/keel/role}"
+MU_SOURCE="${KEEL_TEST_MU_SOURCE:-/usr/share/keel-wordpress/mu-plugins}"
+HELPER="${KEEL_TEST_HELPER:-/usr/lib/keel-wordpress/update-helper.py}"
+RELEASES_URL=https://api.wordpress.org/core/stable-check/1.0/
+REQUEST="$STATE/requests/core-update.json"
+STATUS="$STATE/status.json"
+LOG="$STATE/update.log"
+WORK="$STATE/work"
+UNITS="keel-wordpress-update.path keel-wordpress-update-minor.timer keel-wordpress-update-follow.timer"
 me=${0##*/}
 
-test "$(id -u)" -eq 0 || {
-    echo "$me must run as root" >&2
+die() {
+    echo "$me: $*" >&2
     exit 1
 }
 
-# And the target is a WordPress before anything is rewritten, whatever chose
-# the path. conf.d/main asserts this same file after unpacking the release.
-test -f "$WPROOT/wp-includes/version.php" || {
-    echo "$me: $WPROOT is not a WordPress installation" >&2
+test "$(id -u)" -eq 0 || die "must run as root"
+
+# The target is a WordPress before anything is rewritten, whatever chose the
+# path. conf.d/main asserts this same file after unpacking the release.
+test -f "$WPROOT/wp-includes/version.php" \
+    || die "$WPROOT is not a WordPress installation"
+
+# --- small parts ----------------------------------------------------------
+
+# installed_version: $wp_version of version.php, read as text, not run.
+installed_version() {
+    sed -n "s/^\$wp_version = '\([0-9.]*\)';\$/\1/p" "$WPROOT/wp-includes/version.php"
+}
+
+# root_wp ARGS: wp-cli as root, only for the commands that run before
+# WordPress loads. No configuration file, no package, from a root directory.
+root_wp() {
+    (cd "$WORK" && env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        HOME=/root WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR="$WORK/no-packages" \
+        WP_CLI_CACHE_DIR="$WORK/cache" \
+        WP_CLI_DISABLE_AUTO_CHECK_UPDATE=1 "$WP_CLI" --allow-root "$@")
+}
+
+# web_wp ARGS: wp-cli as the web user, for everything that loads WordPress.
+web_wp() {
+    runuser -u "$WP_USER" -- "$WP_CLI" --path="$WPROOT" "$@"
+}
+
+# is_primary: keel does not call this node a replica and the database
+# takes writes. A database that cannot be asked is not a primary. The rule
+# of /etc/cron.d/wordpress-cron.
+is_primary() {
+    if grep -qx role=replica "$ROLE_FILE" 2>/dev/null; then
+        return 1
+    fi
+    [ "$(mysql -N -B -e 'SELECT @@global.read_only' 2>/dev/null)" = 0 ]
+}
+
+# releases: the releases of WordPress and their state, from api.wordpress.org.
+releases() {
+    curl --proto '=https' --tlsv1.2 -fsS --max-time 60 "$RELEASES_URL"
+}
+
+# targets INSTALLED: two lines, the latest release and the latest release of
+# the branch of INSTALLED, from the JSON of releases on stdin.
+targets() {
+    python3 -I "$HELPER" targets "$1"
+}
+
+# newer A B: true when version A is newer than version B.
+newer() {
+    python3 -I "$HELPER" newer "$1" "$2"
+}
+
+# is_version V: digits and dots, the form of a WordPress release.
+is_version() {
+    [[ "$1" =~ ^[0-9]{1,3}\.[0-9]{1,3}(\.[0-9]{1,3})?$ ]]
+}
+
+# read_request: the version and the user of the request of wp-admin, on two
+# lines; the file is removed. The web user wrote it, so the helper follows
+# no link, wants a small regular file with exactly the four fields of
+# keel-core-update.php, and never prints its content.
+read_request() {
+    python3 -I "$HELPER" read-request "$REQUEST"
+}
+
+# status STATE FROM TO SOURCE MESSAGE: the status wp-admin shows, written
+# whole and then moved into place. The web user can read it, not write it.
+status() {
+    python3 -I "$HELPER" status "$1" "$2" "$3" "$4" "$5" "$LOG" "$STATUS"
+    chown "root:$WP_USER" "$STATUS"
+    chmod 0640 "$STATUS"
+}
+
+# tell SUBJECT: what happened, to syslog and to root's mailbox (the local
+# MTA of decision 0092). The ntfy notice of decision 0085 is not built yet.
+tell() {
+    logger -t keel-wordpress-update -- "$1" || true
+    { printf 'Subject: %s\n\n%s\n\n' "$1" "$1"; tail -n 30 "$LOG" 2>/dev/null; } \
+        | timeout 60 sendmail root 2>/dev/null || true
+}
+
+# boundary: core and wp-config.php root owned, the runtime directories the
+# web user's. upgrade-temp-backup is where WordPress keeps the old copy of a
+# plugin or a theme while it updates it; a root owned one made every plugin
+# update of wp-admin fail.
+boundary() {
+    chown -R root:root "$WPROOT" || return 1
+    find "$WPROOT" -type d -exec chmod 0755 {} + || return 1
+    find "$WPROOT" -type f -exec chmod 0644 {} + || return 1
+    for runtime_dir in uploads cache upgrade upgrade-temp-backup plugins themes languages; do
+        install -d -o "$WP_USER" -g "$WP_USER" -m 0755 \
+            "$WPROOT/wp-content/$runtime_dir" || return 1
+        chown -R "$WP_USER:$WP_USER" "$WPROOT/wp-content/$runtime_dir" || return 1
+    done
+    chown root:"$WP_USER" "$WPROOT/wp-config.php" || return 1
+    chmod 0640 "$WPROOT/wp-config.php"
+}
+
+# db_name: DB_NAME of wp-config.php, read as text.
+db_name() {
+    sed -n "s/^define('DB_NAME', '\([A-Za-z0-9_]*\)');\$/\1/p" "$WPROOT/wp-config.php"
+}
+
+# save: the database and every file of the core (all but wp-content).
+save() {
+    local db
+    db=$(db_name)
+    [ -n "$db" ] || return 1
+    save_core || return 1
+    mysqldump --single-transaction --default-character-set=utf8mb4 "$db" \
+        > "$WORK/saved/database.sql"
+}
+
+# save_core: every file of the core (all but wp-content), as root.
+save_core() {
+    rm -rf "${WORK:?}/saved"
+    install -d -m 0700 "$WORK/saved" || return 1
+    tar -C "$WPROOT" --exclude=./wp-content -cpf "$WORK/saved/core.tar" .
+}
+
+# put_back: the saved database and core files, then the boundary.
+put_back() {
+    local ok=0 name
+    mysql "$(db_name)" < "$WORK/saved/database.sql" || ok=1
+    for name in "$WPROOT"/* "$WPROOT"/.[!.]*; do
+        [ -e "$name" ] || continue
+        [ "${name##*/}" = wp-content ] && continue
+        rm -rf "$name"
+    done
+    tar -C "$WPROOT" -xpf "$WORK/saved/core.tar" || ok=1
+    boundary || ok=1
+    php_reload
+    return "$ok"
+}
+
+# fetch TARGET: the release, downloaded by root into a directory only root
+# can write, and verified there against the checksums of api.wordpress.org.
+fetch() {
+    rm -rf "${WORK:?}/stage"
+    install -d -m 0700 "$WORK/stage" || return 1
+    root_wp --path="$WORK/stage" core download --version="$1" --locale=en_US --skip-content \
+        || return 1
+    root_wp --path="$WORK/stage" core verify-checksums --version="$1"
+}
+
+# swap: the verified release replaces the core. wp-content and wp-config.php
+# are never in the release (--skip-content) and never touched.
+swap() {
+    local name
+    for name in "$WORK/stage"/* "$WORK/stage"/.[!.]*; do
+        [ -e "$name" ] || continue
+        name=${name##*/}
+        case "$name" in wp-content | wp-config.php) continue ;; esac
+        rm -rf "${WPROOT:?}/$name" || return 1
+        cp -a "$WORK/stage/$name" "$WPROOT/$name" || return 1
+    done
+}
+
+# php_reload: PHP-FPM keeps the compiled files for opcache.revalidate_freq
+# (30 s here) and would mix the old core with the new one; a reload drops
+# them. A failed reload only delays the new core by those seconds.
+php_reload() {
+    systemctl reload 'php*-fpm.service' || echo "warning: PHP-FPM was not reloaded"
+}
+
+maintenance_on() {
+    # shellcheck disable=SC2016 # PHP, not shell
+    printf '<?php $upgrading = %s; ?>\n' "$(date +%s)" > "$WPROOT/.maintenance"
+}
+
+maintenance_off() {
+    rm -f "$WPROOT/.maintenance"
+}
+
+# --- the two procedures -----------------------------------------------------
+
+# update FROM TO SOURCE: the update of the primary. Returns 0 when done.
+update() {
+    local from=$1 to=$2 source=$3 network=
+    status running "$from" "$to" "$source" ""
+    echo "updating WordPress from $from to $to ($source)"
+    if ! save; then
+        status failed "$from" "$to" "$source" "The database and the core files could not be saved; nothing was changed."
+        tell "WordPress update $from -> $to not started: the save failed"
+        return 1
+    fi
+    maintenance_on
+    if web_wp core is-installed --network >/dev/null 2>&1; then
+        network=--network
+    fi
+    if fetch "$to" && swap && boundary && php_reload \
+        && web_wp core update-db $network \
+        && web_wp core verify-checksums; then
+        # The translations are not a reason to put the old core back: a site
+        # with old translations works, a site with the old core is the risk.
+        web_wp language core update || echo "warning: the core translations were not updated"
+        web_wp option update keel_core_version "$to" >/dev/null
+        maintenance_off
+        status "done" "$from" "$to" "$source" ""
+        tell "WordPress updated from $from to $to ($source)"
+        return 0
+    fi
+    echo "the update failed: putting the saved database and core files back"
+    if put_back; then
+        maintenance_off
+        status restored "$from" "$to" "$source" "WordPress $from runs again."
+        tell "WordPress update $from -> $to failed, the saved copy is back"
+    else
+        maintenance_off
+        status failed "$from" "$to" "$source" "See /var/lib/keel-wordpress/update.log."
+        tell "WordPress update $from -> $to failed and the copy could not be put back"
+    fi
+    return 1
+}
+
+# follow: the replica takes the core version the primary recorded. Only
+# files: the database comes from the primary by replication.
+follow() {
+    local from to releases_json
+    from=$(installed_version)
+    to=$(web_wp option get keel_core_version 2>/dev/null) || return 0
+    [ -n "$to" ] && [ "$to" != "$from" ] || return 0
+    is_version "$to" || die "the primary recorded '$to', which is not a WordPress version"
+    releases_json=$(releases)
+    python3 -I "$HELPER" is-release "$to" <<<"$releases_json" \
+        || die "$to is not a release of WordPress"
+    echo "the replica follows the primary: WordPress $from to $to"
+    save_core || die "the core files could not be saved; nothing was changed"
+    if fetch "$to" && swap && boundary && php_reload && web_wp core verify-checksums; then
+        status "done" "$from" "$to" follow ""
+        return 0
+    fi
+    if rm -rf "${WPROOT:?}/wp-admin" "${WPROOT:?}/wp-includes" \
+        && tar -C "$WPROOT" -xpf "$WORK/saved/core.tar" && boundary && php_reload; then
+        echo "the replica keeps WordPress $from"
+        status restored "$from" "$to" follow "The replica keeps WordPress $from."
+        tell "the replica could not take WordPress $to, it keeps $from"
+    else
+        status failed "$from" "$to" follow "See /var/lib/keel-wordpress/update.log."
+        tell "the replica could not take WordPress $to and its old core could not be put back"
+    fi
+    return 1
+}
+
+# setup: what an existing node needs of this version of the appliance.
+setup() {
+    local name
+    install -d -o root -g root -m 0755 "$STATE"
+    install -d -o root -g "$WP_USER" -m 0730 "$STATE/requests"
+    install -d -o root -g root -m 0700 "$WORK"
+    install -d -o root -g root -m 0755 "$WPROOT/wp-content/mu-plugins"
+    for name in "$MU_SOURCE"/*.php; do
+        install -m 0644 "$name" "$WPROOT/wp-content/mu-plugins/${name##*/}"
+    done
+    # WordPress keeps its own updates of plugins, themes and translations,
+    # with the per item switches of wp-admin; only the core is Keel's.
+    sed -i "/^define('AUTOMATIC_UPDATER_DISABLED', true);\$/d" "$WPROOT/wp-config.php"
+    grep -qx "define('WP_AUTO_UPDATE_CORE', false);" "$WPROOT/wp-config.php" \
+        || die "wp-config.php does not set WP_AUTO_UPDATE_CORE to false"
+    systemctl daemon-reload
+    # shellcheck disable=SC2086
+    systemctl enable --now $UNITS
+}
+
+# --- main -------------------------------------------------------------------
+
+# refuse FROM TO SOURCE MESSAGE: a request that is not done, with the reason
+# in the status. A refused request of wp-admin is an answer, not a failure
+# of the service (exit 0); the operator gets exit 1.
+refuse() {
+    : > "$LOG"
+    echo "refused: $4" | tee -a "$LOG" >&2
+    status refused "$1" "$2" "$3" "$4"
+    [ "$mode" = --request ] && exit 0
     exit 1
 }
 
-"$WP_CLI" --allow-root --path="$WPROOT" core update
-"$WP_CLI" --allow-root --path="$WPROOT" core verify-checksums
+mode=${1:-}
+install -d -m 0700 "$WORK"
+if [ "$mode" = --setup ]; then
+    setup
+    echo "$me: set up; the units are enabled: $UNITS"
+    exit 0
+fi
 
-chown -R root:root "$WPROOT"
-find "$WPROOT" -type d -exec chmod 0755 {} +
-find "$WPROOT" -type f -exec chmod 0644 {} +
-for runtime_dir in uploads cache upgrade plugins themes languages; do
-    install -d -o "$WP_USER" -g "$WP_USER" -m 0755 \
-        "$WPROOT/wp-content/$runtime_dir"
-    chown -R "$WP_USER:$WP_USER" "$WPROOT/wp-content/$runtime_dir"
-done
-chown root:"$WP_USER" "$WPROOT/wp-config.php"
-chmod 0640 "$WPROOT/wp-config.php"
+# One run at a time: the button, the timers and the operator share the lock.
+exec 9> "$WORK/lock"
+flock -w 3600 9 || die "another update runs"
+
+# A request is read, and removed, before anything else, so the path unit
+# does not start this service again for the same file.
+request_version="" request_user=""
+if [ "$mode" = --request ]; then
+    [ -e "$REQUEST" ] || [ -L "$REQUEST" ] || exit 0
+    request=$(read_request 2>&1) \
+        || refuse "$(installed_version)" "" panel "The request was not valid: $request."
+    request_version=${request%%$'\n'*}
+    request_user=${request##*$'\n'}
+fi
+
+if [ "$mode" = --follow ]; then
+    is_primary && exit 0
+    : > "$LOG"
+    rc=0
+    follow >> "$LOG" 2>&1 || rc=$?
+    exit "$rc"
+fi
+
+if ! is_primary; then
+    [ "$mode" = --minor ] && exit 0
+    refuse "$(installed_version)" "$request_version" panel \
+        "This node is the replica of a cloud pair. Update WordPress on the primary node; the replica takes the same version by itself."
+fi
+
+from=$(installed_version)
+is_version "$from" || die "cannot read the version of $WPROOT/wp-includes/version.php"
+releases_json=$(releases) || die "cannot read the releases of WordPress from $RELEASES_URL"
+allowed=$(targets "$from" <<<"$releases_json") || die "cannot read the releases of WordPress"
+latest=${allowed%%$'\n'*}
+branch_latest=${allowed##*$'\n'}
+
+case "$mode" in
+--minor)
+    newer "$branch_latest" "$from" || exit 0
+    to=$branch_latest source=automatic
+    ;;
+--request)
+    to=$request_version source="panel, user $request_user"
+    ;;
+'')
+    to=$latest source=ssh
+    ;;
+-*)
+    die "unknown option $mode"
+    ;;
+*)
+    to=$mode source=ssh
+    ;;
+esac
+
+if { [ "$to" != "$latest" ] && [ "$to" != "$branch_latest" ]; } || newer "$from" "$to"; then
+    refuse "$from" "$to" "$source" \
+        "WordPress $to is not the latest release ($latest) or the latest release of the branch of $from ($branch_latest)."
+fi
+if [ "$to" = "$from" ] && [ "$mode" != --request ]; then
+    echo "$me: WordPress $from is the latest release"
+    exit 0
+fi
+
+# The log is what wp-admin shows; the operator gets it at the end.
+: > "$LOG"
+if [ "$source" = ssh ]; then
+    echo "$me: updating WordPress $from to $to; the log is $LOG"
+fi
+rc=0
+update "$from" "$to" "$source" >> "$LOG" 2>&1 || rc=$?
+if [ "$source" = ssh ]; then
+    cat "$LOG"
+fi
+exit "$rc"

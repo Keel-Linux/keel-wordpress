@@ -2,7 +2,9 @@
 # Unit tests of the two operator commands this appliance writes itself:
 #
 #   overlay/usr/local/bin/keel-wp                 wp-cli as the web user
-#   overlay/usr/local/sbin/keel-wordpress-update  the supervised core update
+#   overlay/usr/local/sbin/keel-wordpress-update  the root executor of the core
+#                                                 updates (its own tests are
+#                                                 tests/core-update.bats)
 #
 # and of the compatibility names beside them, `turnkey-wp` and
 # `turnkey-wordpress-update`, which are symlinks to those two (decision 0015).
@@ -236,9 +238,10 @@ _runuser_command() {
     cp -TdR "$REPO/overlay" "$root"
     cp -TdR "$REPO/overlay" "$root"
     [ -L "$root/usr/local/sbin/turnkey-wordpress-update" ]
-    run "$root/usr/local/sbin/turnkey-wordpress-update"
-    [ "$status" -eq 0 ]
-    grep -q "^wp --allow-root --path=$WPROOT core update\$" "$CALLS"
+    # run under its own name: the refusal names the name that was typed
+    KEEL_TEST_UID=1000 run "$root/usr/local/sbin/turnkey-wordpress-update"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"turnkey-wordpress-update: must run as root"* ]]
 }
 
 @test "it is -L that would flatten the link, and -d is not what prevents it" {
@@ -265,93 +268,8 @@ _runuser_command() {
     [ -L "$SBIN/turnkey-wordpress-update" ]
     KEEL_TEST_UID=1000 run "$SBIN/turnkey-wordpress-update"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"turnkey-wordpress-update must run as root"* ]]
+    [[ "$output" == *"turnkey-wordpress-update: must run as root"* ]]
 }
 
-# --- keel-wordpress-update: the supervised core update -----------------------
-
-@test "keel-wordpress-update refuses a caller who is not root" {
-    KEEL_TEST_UID=1000 run "$UPDATE"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"keel-wordpress-update must run as root"* ]]
-    run ! grep -q '^wp ' "$CALLS"
-}
-
-@test "keel-wordpress-update refuses a target that is not a WordPress" {
-    rm -f "$WPROOT/wp-includes/version.php"
-    run "$UPDATE"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"is not a WordPress installation"* ]]
-    run ! grep -q '^wp ' "$CALLS"
-    run ! grep -q '^chown ' "$CALLS"
-}
-
-@test "keel-wordpress-update updates core and then verifies the checksums" {
-    run "$UPDATE"
-    [ "$status" -eq 0 ]
-    grep -q "^wp --allow-root --path=$WPROOT core update\$" "$CALLS"
-    grep -q "^wp --allow-root --path=$WPROOT core verify-checksums\$" "$CALLS"
-}
-
-@test "keel-wordpress-update stops when the update fails" {
-    KEEL_TEST_WP_FAIL="--allow-root --path=$WPROOT core update" \
-        run "$UPDATE"
-    [ "$status" -eq 1 ]
-    grep -q "^wp --allow-root --path=$WPROOT core update\$" "$CALLS"
-    run ! grep -q 'verify-checksums' "$CALLS"
-}
-
-@test "keel-wordpress-update stops when the checksums do not verify" {
-    KEEL_TEST_WP_FAIL="--allow-root --path=$WPROOT core verify-checksums" \
-        run "$UPDATE"
-    [ "$status" -eq 1 ]
-    grep -q "^wp --allow-root --path=$WPROOT core verify-checksums\$" "$CALLS"
-    run ! grep -q '^chown -R root:root' "$CALLS"
-}
-
-@test "keel-wordpress-update puts the ownership boundary back" {
-    run "$UPDATE"
-    [ "$status" -eq 0 ]
-    grep -q "^chown -R root:root $WPROOT\$" "$CALLS"
-    grep -q "^chown root:$WEB_USER $WPROOT/wp-config.php\$" "$CALLS"
-    [ "$(stat -c %a "$WPROOT/wp-config.php")" = 640 ]
-    [ "$(stat -c %a "$WPROOT/index.php")" = 644 ]
-    [ "$(stat -c %a "$WPROOT")" = 755 ]
-}
-
-@test "keel-wordpress-update leaves the six runtime directories to the web server" {
-    run "$UPDATE"
-    [ "$status" -eq 0 ]
-    for dir in uploads cache upgrade plugins themes languages; do
-        grep -q "^install -d -o $WEB_USER -g $WEB_USER -m 0755 $WPROOT/wp-content/$dir\$" \
-            "$CALLS"
-        grep -q "^chown -R $WEB_USER:$WEB_USER $WPROOT/wp-content/$dir\$" "$CALLS"
-    done
-}
-
-# --- the two names that must not come from the caller's environment ----------
-
-@test "USER in the environment does not decide who owns wp-content" {
-    # The file this replaced opened `USER=www-data`, a plain assignment that
-    # masks the inherited value. Reading `${USER:-www-data}` instead would take
-    # root's login environment, where USER is root, and hand every runtime
-    # directory to root:root: uploads and plugin installs would fail from the
-    # first supervised update onwards, with nothing pointing back at it.
-    USER=root run "$UPDATE"
-    [ "$status" -eq 0 ]
-    grep -q "^chown -R $WEB_USER:$WEB_USER $WPROOT/wp-content/uploads\$" "$CALLS"
-    run ! grep -q '^chown -R root:root .*wp-content' "$CALLS"
-    grep -q "^chown root:$WEB_USER $WPROOT/wp-config.php\$" "$CALLS"
-}
-
-@test "WPROOT in the environment does not decide what this script rewrites" {
-    # It runs as root and rewrites the owner and the mode of every file under
-    # its target, so the variable that chooses that target is deliberately not
-    # a name an operator could already be exporting. conf.d/main of this very
-    # repository uses WPROOT for this same path.
-    WPROOT=/ WP_USER=root WP_CLI=/bin/true run "$UPDATE"
-    [ "$status" -eq 0 ]
-    grep -q "^chown -R root:root $KEEL_TEST_WPROOT\$" "$CALLS"
-    run ! grep -qx 'chown -R root:root /' "$CALLS"
-    grep -q "^wp --allow-root --path=$KEEL_TEST_WPROOT core update\$" "$CALLS"
-}
+# keel-wordpress-update itself, the root executor of the core updates, is
+# tested in tests/core-update.bats.
