@@ -856,6 +856,61 @@ _request() {
     run ! grep -q '^systemctl enable' "$CALLS"
 }
 
+# The keel-wordpress-update of 19.0-26 and older gave upgrade-temp-backup
+# and all in it to root: WordPress then cannot move the old version of a
+# plugin there, and every plugin update in wp-admin fails with
+# fs_temp_backup_move. Seen on a real node. What is there is only the
+# temporary copy of a plugin or a theme during its update.
+@test "--setup removes what root owns in upgrade-temp-backup, so plugin updates work again" {
+    local backup="$WPROOT/wp-content/upgrade-temp-backup"
+    mkdir -p "$backup/plugins/old-plugin" "$backup/themes"
+    echo old > "$backup/plugins/old-plugin/old.php"
+    # id is a stub here: the owner of the test tree plays root.
+    KEEL_TEST_ROOT_UID=$(stat -c %u "$backup") run "$UPDATE" --setup
+    [ "$status" -eq 0 ]
+    [ ! -e "$backup/plugins" ]
+    [ ! -e "$backup/themes" ]
+    grep -q "^install -d -o $WEB_USER -g $WEB_USER -m 0755 $backup\$" "$CALLS"
+}
+
+@test "--setup keeps what the web user owns in upgrade-temp-backup" {
+    local backup="$WPROOT/wp-content/upgrade-temp-backup"
+    mkdir -p "$backup/plugins"
+    run "$UPDATE" --setup
+    [ "$status" -eq 0 ]
+    [ -d "$backup/plugins" ]
+}
+
+@test "--setup leaves a link in place of upgrade-temp-backup and what it names" {
+    local outside="$BATS_TEST_TMPDIR/outside"
+    mkdir -p "$outside/keep"
+    rm -rf "$WPROOT/wp-content/upgrade-temp-backup"
+    ln -s "$outside" "$WPROOT/wp-content/upgrade-temp-backup"
+    KEEL_TEST_ROOT_UID=$(stat -c %u "$outside") run "$UPDATE" --setup
+    [ -d "$outside/keep" ]
+}
+
+# The boundary of --setup must not run beside an update that swaps or puts
+# back the core.
+@test "--setup waits for an update that holds the lock" {
+    mkdir -p "$STATE/work"
+    flock "$STATE/work/lock" sleep 3 &
+    sleep 0.5
+    local start=$SECONDS elapsed
+    run "$UPDATE" --setup
+    elapsed=$((SECONDS - start))
+    wait
+    [ "$status" -eq 0 ]
+    [ "$elapsed" -ge 2 ]
+}
+
+@test "--setup puts the ownership boundary back" {
+    run "$UPDATE" --setup
+    [ "$status" -eq 0 ]
+    _chowned_to_root "$WPROOT/index.php"
+    grep -q "^install -d -o $WEB_USER -g $WEB_USER -m 0755 $WPROOT/wp-content/plugins\$" "$CALLS"
+}
+
 @test "--setup enables the path unit and the two timers" {
     run "$UPDATE" --setup
     [ "$status" -eq 0 ]

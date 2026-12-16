@@ -1,3 +1,16 @@
+keel-wordpress-19.0 (29) keel; urgency=medium
+
+  * keel-wordpress-update --setup repairs a node where the old command
+    ran: it gave wp-content/upgrade-temp-backup and all in it to root,
+    and every plugin update of wp-admin then failed with "Could not move
+    the old version to the upgrade-temp-backup directory". Setup (and
+    each core update) removes what root owns there, only temporary
+    copies of an update, and puts the ownership boundary back. Seen on a
+    real node made from 19.0-26. The setup takes the update lock, so
+    its boundary never runs beside an update.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 16 Dec 2026 20:00:00 +0000
+
 keel-wordpress-19.0 (28) keel; urgency=medium
 
   * The Update button of wp-admin updates the WordPress core (decision
@@ -6,8 +19,9 @@ keel-wordpress-19.0 (28) keel; urgency=medium
     keel-core-update.php turns the button into a request file, and the
     root units keel-wordpress-update.path and .service do the update.
     They accept only the latest release or the latest release of the
-    installed branch (api.wordpress.org), save the database and the core,
-    download and verify the release as root, update in maintenance mode,
+    installed branch (api.wordpress.org), download and verify the release
+    as root, then in maintenance mode save the database and the core,
+    update,
     restore the ownership boundary, run wp core update-db and wp language
     core update as the web user, verify the checksums again, and put the
     saved copy back when a step fails. wp-admin shows the state and the
