@@ -1,3 +1,33 @@
+keel-wordpress-19.0 (30) keel; urgency=medium
+
+  * No write to the database is lost by a core update. The maintenance
+    mode of WordPress stops only web requests: the cron job of WordPress
+    (wp-cli, as the web user) kept running, and a restore loaded a copy
+    over its writes. keel-wordpress-update now holds the cron job
+    (/var/lib/keel-wordpress/cron-hold and a lock the job takes shared),
+    the must-use plugin stops wp-cron and wp cron event run while it is
+    held, and the update waits for every wp-cli process of the web user
+    to end before the copy. The maintenance mode no longer ends by itself
+    after 10 minutes.
+  * A checksum of the database decides what is put back. A failure before
+    the upgrade of the database puts back the core files only. After it,
+    the saved database is put back only when nothing else wrote; else the
+    update is held (site in maintenance) until the administrator runs
+    keel-wordpress-update --held-restore or --held-keep.
+  * A run stopped by the time limit of the unit or a signal after the
+    copy of the database is held for the administrator; before the copy
+    it lets the cron job and the site go. The units allow 90 minutes.
+  * wp-cli as the web user reads no configuration file, package or
+    wp-cli.yml the web user can write. A table name that is not plain
+    makes the database unchecked, so the update changes nothing in it.
+  * The units no longer set ProtectProc=invisible: it hid the processes
+    of the web user from the update, which then could not wait for them.
+  * A restored run ends with success for systemd (state "restored" in the
+    status and the mail), so a failed unit does not stay; over SSH it
+    still ends with an error.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 16 Dec 2026 22:00:00 +0000
+
 keel-wordpress-19.0 (29) keel; urgency=medium
 
   * keel-wordpress-update --setup repairs a node where the old command

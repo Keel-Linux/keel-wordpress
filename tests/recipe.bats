@@ -105,6 +105,29 @@ code() {
         | grep -qF '/usr/local/bin/wp --path=/var/www/wordpress cron event run --due-now'
 }
 
+# The maintenance mode of WordPress stops only web requests. The update of
+# the core holds the job, so nothing writes to the database after its copy
+# (decision 0107).
+@test "recipe: the cron job does not start while the core update holds it, and runs under its lock" {
+    job=$(code "$REPO/overlay/etc/cron.d/wordpress-cron" | grep -E '^\*/5')
+    [[ "$job" == *"&& [ ! -e /var/lib/keel-wordpress/cron-hold ] &&"* ]]
+    [[ "$job" == *"&& flock -n -s /var/lib/keel-wordpress/cron.lock /usr/local/bin/wp --path=/var/www/wordpress cron event run --due-now"* ]]
+    grep -qx 'CRON_HOLD="$STATE/cron-hold"' "$REPO/overlay/usr/local/sbin/keel-wordpress-update"
+    grep -qx 'CRON_LOCK="$STATE/cron.lock"' "$REPO/overlay/usr/local/sbin/keel-wordpress-update"
+    code "$REPO/conf.d/main" | grep -qF 'install -o root -g root -m 0644 /dev/null /var/lib/keel-wordpress/cron.lock'
+}
+
+@test "recipe: the must-use plugin stops the cron of WordPress while the core update holds it" {
+    f="$REPO/overlay/usr/share/keel-wordpress/mu-plugins/keel-core-update.php"
+    grep -qF "const KEEL_CORE_UPDATE_CRON_HOLD = '/var/lib/keel-wordpress/cron-hold';" "$f"
+    grep -qF "defined('DOING_CRON') && DOING_CRON" "$f"
+    grep -qF "WP_CLI::add_hook('before_invoke:cron event run'" "$f"
+    for state in held kept; do
+        grep -qF "case '$state':" "$f"
+    done
+    grep -qF "array('stopped', 'restored', 'failed', 'refused', 'held', 'kept')" "$f"
+}
+
 @test "recipe: the cron job waits for the mark of a ready site" {
     job=$(code "$REPO/overlay/etc/cron.d/wordpress-cron" | grep -E '^\*/5')
     [[ "$job" == *"www-data [ -e /var/www/.keel-wordpress-ready ] && "* ]]
@@ -122,7 +145,7 @@ code() {
     job=$(code "$REPO/overlay/etc/cron.d/wordpress-cron" | grep -E '^\*/5')
     [[ "$job" == *"SELECT @@global.read_only"* ]]
     [[ "$job" == *"! grep -qx role=replica /var/lib/keel/role"* ]]
-    [[ "$job" == *'= 0 ] && /usr/local/bin/wp'* ]]
+    [[ "$job" == *'= 0 ] && flock -n -s /var/lib/keel-wordpress/cron.lock /usr/local/bin/wp'* ]]
     [[ "$job" != *'!= 1 ]'* ]]
     # asked with the account of wp-config.php (www-data over the socket)
     [[ "$job" == *"/usr/local/bin/wp --path=/var/www/wordpress eval 'echo (int) \$GLOBALS[\"wpdb\"]->get_var(\"SELECT @@global.read_only\");'"* ]]
@@ -364,7 +387,10 @@ PY
         grep -qx 'ReadWritePaths=/var/www/wordpress -/var/www/.wp-cli /var/lib/keel-wordpress -/run/mysqld -/var/spool/postfix' "$s"
         grep -qx 'NoNewPrivileges=yes' "$s"
         grep -qx 'SystemCallFilter=@system-service' "$s"
-        grep -qx 'ProtectProc=invisible' "$s"
+        # The update waits for the wp-cli processes of the web user (pgrep):
+        # ProtectProc=invisible would hide them from root (decision 0107).
+        run grep -q '^ProtectProc=' "$s"
+        [ "$status" -ne 0 ]
         # timeout kills the wp-cli of the web user, another uid: CAP_KILL
         grep -q '^CapabilityBoundingSet=.* CAP_KILL' "$s"
         grep -qx 'PrivateTmp=yes' "$s"

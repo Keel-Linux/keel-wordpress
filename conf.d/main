@@ -119,6 +119,9 @@ install -D -m 0644 /usr/share/keel-wordpress/mu-plugins/keel-core-update.php \
 install -d -o root -g root -m 0755 /var/lib/keel-wordpress
 install -d -o root -g "$WEB_USER" -m 0730 /var/lib/keel-wordpress/requests
 install -d -o root -g root -m 0700 /var/lib/keel-wordpress/work
+# The cron job of WordPress takes this lock shared; the core update takes it
+# exclusive before it copies the database (decision 0107).
+install -o root -g root -m 0644 /dev/null /var/lib/keel-wordpress/cron.lock
 systemctl enable keel-wordpress-update.path keel-wordpress-update-minor.timer \
     keel-wordpress-update-follow.timer
 
