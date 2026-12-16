@@ -150,11 +150,21 @@ tell() {
 # web user's. upgrade-temp-backup is where WordPress keeps the old copy of a
 # plugin or a theme while it updates it; a root owned one made every plugin
 # update of wp-admin fail.
+#
+# Root never walks the runtime directories with chmod or with a chown to
+# root. chmod follows a link, and the web user can swap one of its files
+# for a link to /etc/shadow between the walk of find and the chmod. chown
+# -h and chown -R do not follow a link.
+RUNTIME_DIRS="uploads cache upgrade upgrade-temp-backup plugins themes languages"
 boundary() {
-    chown -R root:root "$WPROOT" || return 1
-    find "$WPROOT" -type d -exec chmod 0755 {} + || return 1
-    find "$WPROOT" -type f -exec chmod 0644 {} + || return 1
-    for runtime_dir in uploads cache upgrade upgrade-temp-backup plugins themes languages; do
+    local prune=() runtime_dir
+    for runtime_dir in $RUNTIME_DIRS; do
+        prune+=(-path "$WPROOT/wp-content/$runtime_dir" -prune -o)
+    done
+    find "$WPROOT" "${prune[@]}" -exec chown -h root:root {} + || return 1
+    find "$WPROOT" "${prune[@]}" -type d -exec chmod 0755 {} + || return 1
+    find "$WPROOT" "${prune[@]}" -type f -exec chmod 0644 {} + || return 1
+    for runtime_dir in $RUNTIME_DIRS; do
         install -d -o "$WP_USER" -g "$WP_USER" -m 0755 \
             "$WPROOT/wp-content/$runtime_dir" || return 1
         chown -R "$WP_USER:$WP_USER" "$WPROOT/wp-content/$runtime_dir" || return 1

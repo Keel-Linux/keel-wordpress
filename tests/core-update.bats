@@ -170,6 +170,12 @@ _version() {
     printf '<?php\n$wp_version = %s;\n' "'$1'" > "$WPROOT/wp-includes/version.php"
 }
 
+# _chowned_to_root PATH: the boundary gave PATH to root (chown -h, in one of
+# the batches of find).
+_chowned_to_root() {
+    grep '^chown -h root:root ' "$CALLS" | tr ' ' '\n' | grep -qxF "$1"
+}
+
 _installed() {
     sed -n "s/^\$wp_version = '\(.*\)';\$/\1/p" "$WPROOT/wp-includes/version.php"
 }
@@ -323,11 +329,31 @@ _request() {
 @test "keel-wordpress-update puts the ownership boundary back" {
     run "$UPDATE"
     [ "$status" -eq 0 ]
-    grep -q "^chown -R root:root $WPROOT\$" "$CALLS"
+    _chowned_to_root "$WPROOT/index.php"
+    _chowned_to_root "$WPROOT/wp-admin"
+    _chowned_to_root "$WPROOT/wp-content"
     grep -q "^chown root:$WEB_USER $WPROOT/wp-config.php\$" "$CALLS"
     [ "$(stat -c %a "$WPROOT/wp-config.php")" = 640 ]
     [ "$(stat -c %a "$WPROOT/index.php")" = 644 ]
     [ "$(stat -c %a "$WPROOT")" = 755 ]
+}
+
+# chmod follows a link. The web user can swap a file of its own directories
+# for a link to /etc/shadow between the walk of find and the chmod, so root
+# never walks those directories with chmod or with chown to root.
+@test "the boundary does not walk the directories the web user writes" {
+    echo x > "$WPROOT/wp-content/plugins/akismet/secret.php"
+    chmod 0600 "$WPROOT/wp-content/plugins/akismet/secret.php"
+    mkdir -p "$WPROOT/wp-content/uploads/2026"
+    chmod 0700 "$WPROOT/wp-content/uploads/2026"
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %a "$WPROOT/wp-content/plugins/akismet/secret.php")" = 600 ]
+    [ "$(stat -c %a "$WPROOT/wp-content/uploads/2026")" = 700 ]
+    run ! _chowned_to_root "$WPROOT/wp-content/plugins"
+    run ! _chowned_to_root "$WPROOT/wp-content/plugins/akismet/secret.php"
+    # the core and the rest of wp-content are still made root's
+    [ "$(stat -c %a "$WPROOT/index.php")" = 644 ]
 }
 
 @test "keel-wordpress-update leaves the runtime directories to the web server" {
@@ -631,7 +657,7 @@ _request() {
     run ! grep -q '^mysqldump' "$CALLS"
     run ! grep -q 'update-db' "$CALLS"
     run ! grep -q 'option update' "$CALLS"
-    grep -q "^chown -R root:root $WPROOT\$" "$CALLS"
+    _chowned_to_root "$WPROOT/wp-admin"
 }
 
 @test "--follow does nothing when the replica has the version of the primary" {
@@ -717,12 +743,12 @@ _request() {
     USER=root run "$UPDATE"
     [ "$status" -eq 0 ]
     grep -q "^chown -R $WEB_USER:$WEB_USER $WPROOT/wp-content/uploads\$" "$CALLS"
-    run ! grep -q '^chown -R root:root .*wp-content' "$CALLS"
+    run ! _chowned_to_root "$WPROOT/wp-content/uploads"
 }
 
 @test "WPROOT in the environment does not decide what this script rewrites" {
     WPROOT=/ WP_USER=root WP_CLI=/bin/true run "$UPDATE"
     [ "$status" -eq 0 ]
-    grep -q "^chown -R root:root $KEEL_TEST_WPROOT\$" "$CALLS"
-    run ! grep -qx 'chown -R root:root /' "$CALLS"
+    _chowned_to_root "$KEEL_TEST_WPROOT/index.php"
+    run ! _chowned_to_root /etc
 }
