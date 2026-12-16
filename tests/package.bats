@@ -108,7 +108,7 @@ ExecStart=/usr/sbin/keel-wordpress-update --request" ]
 
 @test "postinst runs the maintainer script before the units are started" {
     p="$BUILD/control/postinst"
-    grep -qx '    /usr/lib/keel-wordpress/maintainer configure' "$p"
+    grep -qx '    /usr/lib/keel-wordpress/maintainer configure "$2" \\' "$p"
     mine=$(grep -n 'maintainer configure' "$p" | cut -d: -f1)
     first_dh=$(grep -n 'Automatically added by dh_installsystemd' "$p" | head -1 | cut -d: -f1)
     [ "$mine" -lt "$first_dh" ]
@@ -124,13 +124,40 @@ ExecStart=/usr/sbin/keel-wordpress-update --request" ]
 }
 
 @test "prerm removes the links of the must-use plugins, postrm reloads nginx only after nginx -t" {
-    grep -qx '    /usr/lib/keel-wordpress/maintainer remove' "$BUILD/control/prerm"
+    grep -qx '    /usr/lib/keel-wordpress/maintainer remove \\' "$BUILD/control/prerm"
     awk '/nginx -t -q/{t=NR} /deb-systemd-invoke reload nginx.service/{r=NR} END{exit !(t && r && t < r)}' \
         "$BUILD/control/postrm"
 }
 
+@test "preinst copies the unowned regular files of /etc to the backup on an install" {
+    r="$BATS_TEST_TMPDIR/root"
+    stubs="$BATS_TEST_TMPDIR/bin"
+    mkdir -p "$r/etc/nginx/keel-default.d" "$r/etc/nginx/keel-front.d" "$r/etc/cron.d" "$stubs"
+    echo 'route of the image' > "$r/etc/nginx/keel-default.d/60-keel-wordpress.conf"
+    echo 'owned' > "$r/etc/nginx/keel-front.d/60-keel-wordpress.conf"
+    ln -s /usr/share/keel-wordpress/cron/wordpress-cron "$r/etc/cron.d/wordpress-cron"
+    printf '#!/bin/sh\n[ "$2" = /etc/nginx/keel-front.d/60-keel-wordpress.conf ]\n' > "$stubs/dpkg-query"
+    chmod 0755 "$stubs/dpkg-query"
+    PATH="$stubs:$PATH" DPKG_ROOT="$r" run sh "$BUILD/control/preinst" install 0.1.0
+    [ "$status" -eq 0 ]
+    [ "$(cat "$r/var/backups/keel-wordpress/etc/nginx/keel-default.d/60-keel-wordpress.conf")" = 'route of the image' ]
+    [ ! -e "$r/var/backups/keel-wordpress/etc/nginx/keel-front.d/60-keel-wordpress.conf" ]
+    [ ! -e "$r/var/backups/keel-wordpress/etc/cron.d/wordpress-cron" ]
+    [ "$(stat -c %a "$r/var/backups/keel-wordpress")" = 700 ]
+    [[ "$output" == *"copied /etc/nginx/keel-default.d/60-keel-wordpress.conf of the image"* ]]
+}
+
+@test "preinst copies nothing on an upgrade, also when the files are there" {
+    r="$BATS_TEST_TMPDIR/root"
+    mkdir -p "$r/etc/nginx/keel-default.d"
+    echo 'route' > "$r/etc/nginx/keel-default.d/60-keel-wordpress.conf"
+    DPKG_ROOT="$r" run sh "$BUILD/control/preinst" upgrade 0.1.0
+    [ "$status" -eq 0 ]
+    [ ! -e "$r/var/backups" ]
+}
+
 @test "the maintainer scripts are valid sh" {
-    for script in postinst prerm postrm; do
+    for script in preinst postinst prerm postrm; do
         sh -n "$BUILD/control/$script"
     done
 }

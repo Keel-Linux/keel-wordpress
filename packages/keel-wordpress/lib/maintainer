@@ -1,19 +1,25 @@
 #!/bin/bash
-# /usr/lib/keel-wordpress/maintainer configure|links|remove
+# /usr/lib/keel-wordpress/maintainer configure [OLD-VERSION]|links|remove
 #
 # What the maintainer scripts of the package keel-wordpress do on a node
 # (handbook decision 0109, Keel-Linux/keel-wordpress#59). debian/postinst
 # runs "configure", debian/prerm runs "remove", and conf.d/main of the image
 # runs "links" after it unpacks WordPress.
 #
-# configure:
+# configure: OLD-VERSION is the second argument of the postinst, empty on
+# the first install. The move of the units and step 3 run only on the
+# first install: after it, a unit file in /etc/systemd/system and a
+# disabled unit are the choice of the operator, and an upgrade keeps them.
 #   1. The copies that an image before this package put in /usr/local (the
 #      commands) and in /etc/systemd/system (the units) come before the
 #      files of the package in PATH and in the unit search path. Each one
 #      that no package owns is moved to /var/backups/keel-wordpress, with
-#      one line on stdout. A link in a .wants directory to a moved unit
-#      goes too; the scripts of dh_installsystemd enable the unit of the
-#      package again.
+#      one line on stdout. The commands on each configure: a copy in
+#      /usr/local would hide every fix of the package (a remove keeps the
+#      package in the state config-files, so a new install then is not a
+#      first install). A mask (a link to /dev/null) stays. A link in a
+#      .wants directory to a moved unit goes too; the scripts of
+#      dh_installsystemd enable the unit of the package again.
 #   2. links (below).
 #   3. On a machine (systemd runs) with a configured WordPress
 #      (wp-config.php exists): keel-wordpress-update --setup, which makes
@@ -26,16 +32,23 @@
 #      not see that).
 #   No paired service (MariaDB, etcd, Syncthing) is restarted.
 #
-# links: when /var/www/wordpress/wp-content exists, each must-use plugin
+# links: when /var/www/wordpress/wp-content exists and it and
+# /var/www/wordpress are directories of root that no other user can write
+# (not links), each must-use plugin
 # of the package becomes a link wp-content/mu-plugins/NAME to
 # /usr/share/keel-wordpress/mu-plugins/NAME, in place of a copy that no
 # package owns. A link to a plugin that the package does not ship any more
-# is removed. So a fix of a plugin arrives with the package.
+# is removed. So a fix of a plugin arrives with the package. When another
+# user can write one of these directories (for example after a chown -R
+# www-data of the site), that user could put a link in the place of a
+# directory between the check and the use of root, so nothing is done and a
+# warning says why.
 #
 # remove: the links of "links" are removed (WordPress would include a
 # missing file). Other files are left.
 #
-# A step that fails is said on stderr and the next step runs: a failure here
+# A step that fails is said on stderr and in the system log (logger), and
+# the next step runs: a failure here
 # must not stop dpkg, because a half configured package stops every apt run
 # on the node. The exit code is 0, or 2 for a wrong argument.
 #
@@ -43,11 +56,13 @@
 # tests/maintainer.bats. keel-wordpress-update and the Coraza state script
 # are run by their full paths under that root (the PATH of dpkg starts
 # with /usr/local, where an old copy can be); dpkg-query, systemctl, nginx
-# and deb-systemd-invoke are looked up in PATH, so the tests put stubs
-# first in PATH.
+# deb-systemd-invoke and logger are looked up in PATH, so the tests put
+# stubs first in PATH. KEEL_TEST_ROOT_UID is the owner that the checks of
+# the directories accept (0 on a node).
 set -uo pipefail
 
 ROOT="${KEEL_TEST_ROOT:-}"
+ROOT_UID="${KEEL_TEST_ROOT_UID:-0}"
 SHARE=/usr/share/keel-wordpress
 MU_DIR=/var/www/wordpress/wp-content/mu-plugins
 WPROOT="$ROOT/var/www/wordpress"
@@ -57,7 +72,10 @@ STALE_COMMANDS="/usr/local/bin/keel-wp /usr/local/bin/turnkey-wp /usr/local/sbin
 UNITS="keel-wordpress-update.service keel-wordpress-update.path keel-wordpress-update-minor.service keel-wordpress-update-minor.timer keel-wordpress-update-follow.service keel-wordpress-update-follow.timer"
 
 say() { echo "keel-wordpress: $*"; }
-warn() { echo "keel-wordpress: warning: $*" >&2; }
+warn() {
+    echo "keel-wordpress: warning: $*" >&2
+    logger -t keel-wordpress -p user.warning -- "$*" 2>/dev/null || :
+}
 
 # exists PATH: a file, a directory or a link (also a dangling one).
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
@@ -67,6 +85,15 @@ owned() { dpkg-query -S "$1" >/dev/null 2>&1; }
 
 # machine: a booted system with systemd, not the chroot of an image build.
 machine() { [ -d "$ROOT/run/systemd/system" ]; }
+
+# root_dir PATH: PATH is a directory, not a link, of root, and no group or
+# other user can write it. stat does not follow a link here (no -L).
+root_dir() {
+    local owner mode
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    read -r owner mode < <(stat -c '%u %a' "$1") || return 1
+    [ "$owner" = "$ROOT_UID" ] && [ $((8#$mode & 8#022)) -eq 0 ]
+}
 
 # stash PATH: move the unowned PATH to BACKUP, under its own path. An
 # older copy there is kept with a number (mv --backup=numbered).
@@ -97,6 +124,10 @@ stale_units() {
     for unit in $UNITS; do
         path="/etc/systemd/system/$unit"
         exists "$ROOT$path" || continue
+        if [ "$(readlink "$ROOT$path")" = /dev/null ]; then
+            say "$path is masked; left as it is"
+            continue
+        fi
         if owned "$path"; then
             warn "$path belongs to a package; left as it is, and it hides the unit of keel-wordpress"
             continue
@@ -144,8 +175,15 @@ ours() {
 links() {
     local source link
     [ -d "$WPROOT/wp-content" ] || return 0
-    if [ -L "$ROOT$MU_DIR" ] || ! install -d -m 0755 "$ROOT$MU_DIR"; then
-        warn "$MU_DIR is not a directory that root can use; the must-use plugins are not linked"
+    if ! root_dir "$WPROOT" || ! root_dir "$WPROOT/wp-content"; then
+        warn "/var/www/wordpress or its wp-content is not a directory of root that only root can write; the must-use plugins are not linked"
+        return 0
+    fi
+    if ! exists "$ROOT$MU_DIR"; then
+        mkdir -m 0755 "$ROOT$MU_DIR" || { warn "could not make $MU_DIR"; return 0; }
+    fi
+    if ! root_dir "$ROOT$MU_DIR"; then
+        warn "$MU_DIR is not a directory of root that only root can write; the must-use plugins are not linked"
         return 0
     fi
     for source in "$ROOT$SHARE"/mu-plugins/*.php; do
@@ -180,17 +218,22 @@ reload_web() {
 }
 
 configure() {
+    local first=no
+    [ -z "${1:-}" ] && first=yes
     stale_commands
-    if stale_units && machine; then
-        systemctl daemon-reload || warn "systemctl daemon-reload failed"
+    if [ "$first" = yes ]; then
+        if stale_units && machine; then
+            systemctl daemon-reload || warn "systemctl daemon-reload failed"
+        fi
     fi
     links
-    setup_wordpress
+    [ "$first" = yes ] && setup_wordpress
     reload_web
 }
 
 remove() {
     local link
+    root_dir "$ROOT$MU_DIR" || return 0
     for link in "$ROOT$MU_DIR"/*.php; do
         ours "$link" || continue
         rm -f "$link" && say "removed the link $MU_DIR/${link##*/}"
@@ -198,11 +241,11 @@ remove() {
 }
 
 case "${1:-}" in
-configure) configure ;;
+configure) configure "${2:-}" ;;
 links) links ;;
 remove) remove ;;
 *)
-    echo "usage: ${0##*/} configure|links|remove" >&2
+    echo "usage: ${0##*/} configure [OLD-VERSION]|links|remove" >&2
     exit 2
     ;;
 esac

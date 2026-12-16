@@ -18,6 +18,8 @@
 bats_require_minimum_version 1.5.0
 
 setup() {
+    # the directories of root that --setup checks: no group write
+    umask 022
     REPO="$BATS_TEST_DIRNAME/.."
     UPDATE="$REPO/packages/keel-wordpress/sbin/keel-wordpress-update"
 
@@ -227,7 +229,7 @@ EOF
     export PATH
     export KEEL_TEST_WPROOT="$WPROOT" KEEL_TEST_WP_USER="$WEB_USER"
     export KEEL_TEST_WP_CLI="$STUBS/wp" KEEL_TEST_STATE="$STATE"
-    export KEEL_TEST_ROLE_FILE="$ROLE_FILE" KEEL_TEST_MU_SOURCE="$MU"
+    export KEEL_TEST_ROLE_FILE="$ROLE_FILE" KEEL_TEST_MU_SOURCE="$MU" KEEL_TEST_ROOT_UID="$UID"
     export KEEL_TEST_HELPER="$REPO/packages/keel-wordpress/lib/update-helper.py"
     export KEEL_TEST_QUIET_WAIT=20
 }
@@ -910,6 +912,31 @@ _request() {
     [ "$(readlink "$WPROOT/wp-content/mu-plugins/keel-replica.php")" = "$MU/keel-replica.php" ]
     [ "$(cat "$WPROOT/wp-content/mu-plugins/keel-core-update.php")" = '<?php // a' ]
     [ "$(cat "$WPROOT/wp-content/mu-plugins/keel-replica.php")" = '<?php // b' ]
+}
+
+@test "--setup makes the mu-plugins directory when it is not there" {
+    rm -rf "$WPROOT/wp-content/mu-plugins"
+    run "$UPDATE" --setup
+    [ "$status" -eq 0 ]
+    [ -L "$WPROOT/wp-content/mu-plugins/keel-replica.php" ]
+}
+
+@test "--setup makes no link in a wp-content that another user can write" {
+    chmod 0777 "$WPROOT/wp-content"
+    run "$UPDATE" --setup
+    chmod 0755 "$WPROOT/wp-content"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"wp-content is not a directory of root that only root can write"* ]]
+    [ ! -e "$WPROOT/wp-content/mu-plugins/keel-replica.php" ]
+}
+
+@test "--setup makes no link through a mu-plugins that is a link" {
+    mkdir -p "$S/elsewhere"
+    ln -s "$S/elsewhere" "$WPROOT/wp-content/mu-plugins"
+    run "$UPDATE" --setup
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"mu-plugins is not a directory of root that only root can write"* ]]
+    [ -z "$(ls -A "$S/elsewhere")" ]
 }
 
 @test "--setup turns the plugin, theme and translation updates of WordPress back on" {

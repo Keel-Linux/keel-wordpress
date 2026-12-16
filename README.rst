@@ -343,20 +343,32 @@ them, so a fix of a rule always arrives. Do not edit them. To change a route,
 add your own file beside it, for example
 ``/etc/nginx/keel-default.d/70-local.conf``.
 
+On an install (not an upgrade), the preinst copies the files of an older image at
+these ``/etc`` paths to ``/var/backups/keel-wordpress`` before dpkg replaces
+them with links, so a local change is not lost. To change a rule or a route
+permanently, add a file of your own or use ``dpkg-divert``.
+
 The postinst (``/usr/lib/keel-wordpress/maintainer configure``):
 
-- moves the copies that an older image put in ``/usr/local/bin``,
-  ``/usr/local/sbin`` and ``/etc/systemd/system`` to
-  ``/var/backups/keel-wordpress`` when no package owns them, because they
-  come first in ``PATH`` and in the unit search path;
+- moves the copies that an older image put in ``/usr/local/bin`` and
+  ``/usr/local/sbin`` (each time) and in ``/etc/systemd/system`` (on the
+  first install only; a mask stays) to ``/var/backups/keel-wordpress`` when
+  no package owns them, because they come first in ``PATH`` and in the unit
+  search path;
 - makes each file of ``wp-content/mu-plugins`` that the package ships a link
-  to the file of the package;
-- on a configured node, runs ``keel-wordpress-update --setup``;
+  to the file of the package, but only when ``/var/www/wordpress``,
+  ``wp-content`` and ``mu-plugins`` are directories of root that no other
+  user can write (after a ``chown -R www-data`` of the site, the web user
+  could otherwise make root follow a link);
+- on the first install on a configured node, runs
+  ``keel-wordpress-update --setup``. An upgrade does not run it, so a unit
+  that the operator disabled or masked stays so;
 - when nginx runs, runs ``nginx -t``, reloads nginx and runs the recheck of
   the Coraza overlay.
 
 It restarts no database and no other service of a pair. A step that fails is
-a warning and the package is configured all the same.
+a warning, on the terminal and in the system log, and the package is
+configured all the same.
 
 ``apt-get remove keel-wordpress`` removes the routes, the rules, the cron job,
 the commands and the units, and the links of the must-use plugins; nginx is

@@ -1,0 +1,31 @@
+#!/bin/sh
+# keel-wordpress: on an install (not an upgrade), the files that an older image put
+# in /etc as regular files (the nginx routes, the Coraza rules, the cron
+# job) become links of this package, and dpkg replaces a file that no
+# package owns with no question. A copy of each such file goes to
+# /var/backups/keel-wordpress first, so a local change of the operator is
+# not lost. Paths are under DPKG_ROOT, as dpkg sets it (empty on a
+# machine); tests/package.bats runs this script against a scratch root.
+set -e
+
+R="${DPKG_ROOT:-}"
+BACKUP="$R/var/backups/keel-wordpress"
+
+if [ "$1" = install ]; then
+    for path in /etc/nginx/keel-default.d/60-keel-wordpress.conf \
+            /etc/nginx/keel-front.d/60-keel-wordpress.conf \
+            /etc/nginx/keel-static.d/60-keel-wordpress.conf \
+            /etc/coreruleset/plugins/keel-wordpress-before.conf \
+            /etc/cron.d/wordpress-cron; do
+        [ -f "$R$path" ] && [ ! -L "$R$path" ] || continue
+        dpkg-query -S "$path" >/dev/null 2>&1 && continue
+        mkdir -p -m 0700 "$BACKUP"
+        mkdir -p "$BACKUP${path%/*}"
+        cp -p "$R$path" "$BACKUP$path"
+        echo "keel-wordpress: copied $path of the image to /var/backups/keel-wordpress$path before it becomes a link"
+    done
+fi
+
+#DEBHELPER#
+
+exit 0

@@ -9,10 +9,17 @@ keel-wordpress (0.1.0) trixie; urgency=medium
     (with rule 10105), the cron job and the appliance manifest.
   * The nginx routes, the Coraza rules and the cron job are links in /etc
     to files in /usr/share/keel-wordpress, not conffiles.
-  * The postinst moves the copies of an older image in /usr/local and
-    /etc/systemd/system that no package owns to
-    /var/backups/keel-wordpress, links the must-use plugins, runs
-    "keel-wordpress-update --setup" on a configured node, and reloads
-    nginx after nginx -t, then runs the recheck of the Coraza overlay.
+  * The preinst of an install copies the unowned regular files of
+    an older image at the /etc paths of the links to
+    /var/backups/keel-wordpress.
+  * The postinst moves the copies of an older image that no package owns
+    to /var/backups/keel-wordpress: those in /usr/local on each configure,
+    those in /etc/systemd/system on the first install only (a mask
+    stays). On the first install on a configured node it runs
+    "keel-wordpress-update --setup". On each
+    configure it links the must-use plugins, only in directories of root
+    that no other user can write, and reloads nginx after nginx -t, then
+    runs the recheck of the Coraza overlay. A failure is a warning, also
+    in the system log.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Wed, 16 Dec 2026 17:00:00 +0000

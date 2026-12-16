@@ -14,6 +14,8 @@
 bats_require_minimum_version 1.5.0
 
 setup() {
+    # the directories of root that the helper checks: no group write
+    umask 022
     REPO="$BATS_TEST_DIRNAME/.."
     MAINT="$REPO/packages/keel-wordpress/lib/maintainer"
     S="$BATS_TEST_TMPDIR"
@@ -25,6 +27,7 @@ setup() {
     mkdir -p "$R/usr/share/keel-wordpress/mu-plugins" \
         "$R/var/www/wordpress/wp-content" "$R/usr/local/bin" \
         "$R/usr/local/sbin" "$R/etc/systemd/system" "$R/usr/sbin"
+    chmod 0755 "$R/var/www/wordpress" "$R/var/www/wordpress/wp-content"
     echo '<?php // a' > "$R/usr/share/keel-wordpress/mu-plugins/keel-core-update.php"
     echo '<?php // b' > "$R/usr/share/keel-wordpress/mu-plugins/keel-replica.php"
 
@@ -60,7 +63,9 @@ echo "keel-wordpress-update \$*" >> "$CALLS"
 exit 0
 EOF
     chmod 0755 "$STUBS"/* "$R/usr/sbin/keel-wordpress-update"
-    export PATH="$STUBS:$PATH" KEEL_TEST_ROOT="$R"
+    printf '#!/bin/bash\necho "logger $*" >> "%s"\n' "$CALLS" > "$STUBS/logger"
+    chmod 0755 "$STUBS/logger"
+    export PATH="$STUBS:$PATH" KEEL_TEST_ROOT="$R" KEEL_TEST_ROOT_UID="$UID"
 }
 
 # a booted machine: systemd runs, and nginx runs
@@ -87,7 +92,7 @@ MU=/var/www/wordpress/wp-content/mu-plugins
 @test "no argument or an unknown one is a usage error (2)" {
     run "$MAINT"
     [ "$status" -eq 2 ]
-    [[ "$output" == *"usage: maintainer configure|links|remove"* ]]
+    [[ "$output" == *"usage: maintainer configure [OLD-VERSION]|links|remove"* ]]
     run "$MAINT" purge
     [ "$status" -eq 2 ]
 }
@@ -201,6 +206,51 @@ MU=/var/www/wordpress/wp-content/mu-plugins
     [[ "$output" == *"warning: could not move /etc/systemd/system/keel-wordpress-update.service"* ]]
 }
 
+@test "a masked unit stays masked" {
+    ln -s /dev/null "$R/etc/systemd/system/keel-wordpress-update-minor.timer"
+    run "$MAINT" configure
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"/etc/systemd/system/keel-wordpress-update-minor.timer is masked; left as it is"* ]]
+    [ "$(readlink "$R/etc/systemd/system/keel-wordpress-update-minor.timer")" = /dev/null ]
+}
+
+@test "an upgrade keeps a unit file of the operator in /etc/systemd/system" {
+    echo mine > "$R/etc/systemd/system/keel-wordpress-update-minor.timer"
+    _machine
+    : > "$R/var/www/wordpress/wp-config.php"
+    run "$MAINT" configure 0.1.0
+    [ "$status" -eq 0 ]
+    [ "$(cat "$R/etc/systemd/system/keel-wordpress-update-minor.timer")" = mine ]
+    [ ! -e "$R/var/backups/keel-wordpress" ]
+    # no --setup on an upgrade: a disabled unit stays disabled
+    run ! grep -q 'keel-wordpress-update --setup' "$CALLS"
+}
+
+@test "every configure moves an unowned command of /usr/local: it would hide each fix" {
+    echo old > "$R/usr/local/bin/keel-wp"
+    run "$MAINT" configure 0.1.0
+    [ "$status" -eq 0 ]
+    [ ! -e "$R/usr/local/bin/keel-wp" ]
+    [ "$(cat "$R/var/backups/keel-wordpress/usr/local/bin/keel-wp")" = old ]
+}
+
+@test "an upgrade still links the must-use plugins and reloads nginx" {
+    _machine
+    run "$MAINT" configure 0.1.0
+    [ "$status" -eq 0 ]
+    [ -L "$R$MU/keel-replica.php" ]
+    grep -qx 'deb-systemd-invoke reload nginx.service' "$CALLS"
+}
+
+@test "a warning goes to the system log too" {
+    echo old > "$R/usr/local/bin/keel-wp"
+    mkdir -p "$R/var/backups"
+    : > "$R/var/backups/keel-wordpress"
+    run "$MAINT" configure
+    [ "$status" -eq 0 ]
+    grep -q '^logger -t keel-wordpress -p user.warning -- could not move /usr/local/bin/keel-wp' "$CALLS"
+}
+
 # --- the must-use plugins -----------------------------------------------------
 
 @test "links replaces the copies of the image by links to the package" {
@@ -271,7 +321,39 @@ MU=/var/www/wordpress/wp-content/mu-plugins
     ln -s /tmp "$R$MU"
     run "$MAINT" links
     [ "$status" -eq 0 ]
-    [[ "$output" == *"$MU is not a directory that root can use"* ]]
+    [[ "$output" == *"$MU is not a directory of root that only root can write"* ]]
+}
+
+@test "links refuses a mu-plugins that another user can write" {
+    mkdir -p "$R$MU"
+    chmod 0775 "$R$MU"
+    run "$MAINT" links
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"$MU is not a directory of root that only root can write"* ]]
+    [ ! -L "$R$MU/keel-replica.php" ]
+}
+
+@test "links refuses a wp-content of another owner: the web user could swap mu-plugins" {
+    KEEL_TEST_ROOT_UID=0 run "$MAINT" links
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"/var/www/wordpress or its wp-content is not a directory of root that only root can write"* ]]
+    [ ! -e "$R$MU" ]
+}
+
+@test "links refuses a WordPress directory that is a link" {
+    mv "$R/var/www/wordpress" "$R/var/www/real"
+    ln -s real "$R/var/www/wordpress"
+    run "$MAINT" links
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"is not a directory of root that only root can write"* ]]
+}
+
+@test "links: a mu-plugins that cannot be made is a warning" {
+    chmod 0555 "$R/var/www/wordpress/wp-content"
+    run "$MAINT" links
+    chmod 0755 "$R/var/www/wordpress/wp-content"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"warning: could not make $MU"* ]]
 }
 
 @test "links: a link that cannot be made is a warning" {
@@ -372,6 +454,15 @@ coraza-state recheck" ]
     [ ! -L "$R$MU/keel-core-update.php" ]
     [ -f "$R$MU/operator.php" ]
     [ -L "$R$MU/elsewhere.php" ]
+}
+
+@test "remove leaves a mu-plugins that another user can write" {
+    "$MAINT" links
+    chmod 0777 "$R$MU"
+    run "$MAINT" remove
+    chmod 0755 "$R$MU"
+    [ "$status" -eq 0 ]
+    [ -L "$R$MU/keel-replica.php" ]
 }
 
 @test "remove with no WordPress does nothing" {

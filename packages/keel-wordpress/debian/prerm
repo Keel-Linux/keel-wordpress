@@ -4,8 +4,9 @@
 # An upgrade keeps them.
 set -e
 
-if [ "$1" = remove ]; then
-    /usr/lib/keel-wordpress/maintainer remove
+if [ "$1" = remove ] && [ -x /usr/lib/keel-wordpress/maintainer ]; then
+    /usr/lib/keel-wordpress/maintainer remove \
+        || echo "keel-wordpress: warning: the links of the must-use plugins were not removed" >&2
 fi
 
 #DEBHELPER#
