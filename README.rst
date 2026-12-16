@@ -250,13 +250,15 @@ work, and Keel updates the core as root (decision 0107 of the handbook):
       keel-wordpress-update           # the latest release
       keel-wordpress-update 7.1.5     # the latest release of the branch
 
-Each update saves the database and the core files, downloads the release
-as root into a directory only root can write, verifies it against the
-checksums of WordPress, puts it in place in maintenance mode, restores the
+Each update first downloads the release as root into a directory only
+root can write and verifies it against the checksums of WordPress, while
+the site runs. Then it puts the site in maintenance mode, saves the
+database and the core files, puts the release in place, restores the
 ownership boundary, upgrades the database (``wp core update-db``), updates
 the core translations (``wp language core update``) and verifies the
-checksums again. If a step fails, the saved database and core files are put
-back. Root runs no code that the web server can write: everything that
+checksums again. If the download or the save fails, nothing was changed
+(state "stopped"). If a later step fails, the saved database and core files
+are put back (state "restored"). Root runs no code that the web server can write: everything that
 loads WordPress, and so the plugins, runs as the web user.
 
 On a cloud pair, update the primary. The replica refuses the request, and
@@ -279,7 +281,12 @@ run::
     keel-wordpress-update --setup
 
 It makes the request directory, installs the must-use plugins, removes
-``AUTOMATIC_UPDATER_DISABLED`` from ``wp-config.php`` and enables the units.
+``AUTOMATIC_UPDATER_DISABLED`` from ``wp-config.php``, puts the ownership
+boundary back and enables the units. The old ``keel-wordpress-update`` gave
+``wp-content/upgrade-temp-backup`` and all in it to root, and then every
+plugin update of wp-admin fails ("Could not move the old version to the
+upgrade-temp-backup directory"); ``--setup`` removes what root owns there
+(only temporary copies of an update).
 
 One consequence of the pin worth knowing, because it is a priority that
 downgrades as well as upgrades: an image must not carry a project package that

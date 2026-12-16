@@ -163,8 +163,23 @@ tell() {
 # for a link to /etc/shadow between the walk of find and the chmod. chown
 # -h does not follow a link.
 RUNTIME_DIRS="uploads cache upgrade upgrade-temp-backup plugins themes languages"
+# The uid that owns what the old command left (a test hook).
+ROOT_UID=${KEEL_TEST_ROOT_UID:-0}
+# clear_old_backup: the keel-wordpress-update of 19.0-26 and older gave
+# upgrade-temp-backup and all in it to root, so WordPress cannot move the
+# old version of a plugin there and each plugin update in wp-admin fails
+# (fs_temp_backup_move). Remove what root owns at its top: only temporary
+# copies made during an update. A link in its place is not followed, and
+# rm does not follow links.
+clear_old_backup() {
+    local dir="$WPROOT/wp-content/upgrade-temp-backup"
+    [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
+    find "$dir" -mindepth 1 -maxdepth 1 -uid "$ROOT_UID" -exec rm -rf -- {} +
+}
+
 boundary() {
     local prune=() runtime_dir
+    clear_old_backup || return 1
     for runtime_dir in $RUNTIME_DIRS; do
         prune+=(-path "$WPROOT/wp-content/$runtime_dir" -prune -o)
     done
@@ -377,6 +392,8 @@ setup() {
     sed -i "/^define('AUTOMATIC_UPDATER_DISABLED', true);\$/d" "$WPROOT/wp-config.php"
     grep -qx "define('WP_AUTO_UPDATE_CORE', false);" "$WPROOT/wp-config.php" \
         || die "wp-config.php does not set WP_AUTO_UPDATE_CORE to false"
+    # The old command left owners that break plugin updates; repair them.
+    boundary || die "the file owners could not be put back"
     systemctl daemon-reload
     # shellcheck disable=SC2086
     systemctl enable --now $UNITS
