@@ -398,10 +398,10 @@ back() {
 # came after the upgrade, so Keel does not put it back. The site stays in
 # maintenance and the cron job stays held until the administrator decides.
 hold() {
-    PHASE=""
+    PHASE=held
+    : > "$HELD"
     echo "held: $4"
     maintenance_on 2000000000
-    : > "$HELD"
     status held "$1" "$2" "$3" "$4 The site stays in maintenance. Over SSH, as root: keel-wordpress-update --held-restore puts the saved database and core files back (the write is lost); keel-wordpress-update --held-keep keeps the site as it is."
     tell "WordPress update $1 -> $2 needs the administrator: $4"
 }
@@ -450,8 +450,8 @@ update() {
     fi
     # The copy is made in maintenance, with the cron job of WordPress held
     # and no wp-cli process of the web user left: nothing writes after it.
-    maintenance_on
     PHASE=quiet
+    maintenance_on
     if ! quiet; then
         maintenance_off
         unquiet
@@ -696,6 +696,9 @@ fi
 interrupted() {
     {
         case "$PHASE" in
+        held)
+            # The hold is (being) written: it stays as it is.
+            ;;
         changed)
             hold "$from" "$to" "$source" "The update was stopped (a time limit or a signal) after the copy of the database, and Keel does not know what was changed."
             ;;

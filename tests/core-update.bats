@@ -137,6 +137,10 @@ EOF
 #!/bin/bash
 echo "sendmail \$*" >> "$CALLS"
 cat >> "$S/mail"
+if [ -e "$S/mail-slow" ] && grep -q "needs the administrator" "$S/mail"; then
+    touch "$S/slow-now"
+    sleep 30
+fi
 EOF
     # wp-cli: logs each call (and, for a root call, its configuration and
     # its directory), fails a call that matches the pattern of _fail, and acts
@@ -1315,4 +1319,14 @@ _interrupt() {
     [ "$(_status state)" = stopped ]
     [ ! -e "$STATE/cron-hold" ]
     [ ! -e "$WPROOT/.maintenance" ]
+}
+
+@test "a run stopped while it holds an update stays held" {
+    _fail "--path=$WPROOT core verify-checksums"
+    _checksums "c 1" "c 1" "c 2" "c 3"
+    touch "$S/mail-slow"
+    _interrupt
+    [ "$(_status state)" = held ]
+    [ -e "$STATE/work/held" ]
+    [ -e "$WPROOT/.maintenance" ]
 }
