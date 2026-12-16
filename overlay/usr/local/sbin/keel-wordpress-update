@@ -271,21 +271,36 @@ maintenance_off() {
 
 # --- the two procedures -----------------------------------------------------
 
+# stop FROM TO SOURCE MESSAGE: an update that ended before it changed
+# anything.
+stop() {
+    echo "stopped: $4 Nothing was changed."
+    status stopped "$1" "$2" "$3" "$4 Nothing was changed."
+    tell "WordPress update $1 -> $2 stopped before it changed anything"
+}
+
 # update FROM TO SOURCE: the update of the primary. Returns 0 when done.
 update() {
     local from=$1 to=$2 source=$3 network=
     status running "$from" "$to" "$source" ""
     echo "updating WordPress from $from to $to ($source)"
-    if ! save; then
-        status failed "$from" "$to" "$source" "The database and the core files could not be saved; nothing was changed."
-        tell "WordPress update $from -> $to not started: the save failed"
+    # First the release, while the site runs: a failure here changes nothing.
+    if ! fetch "$to"; then
+        stop "$from" "$to" "$source" "The release could not be downloaded or verified."
         return 1
     fi
-    maintenance_on
     if web_wp core is-installed --network >/dev/null 2>&1; then
         network=--network
     fi
-    if fetch "$to" && swap && boundary && php_reload \
+    # The dump is made in maintenance, so no write comes after it and is
+    # lost when it is put back.
+    maintenance_on
+    if ! save; then
+        maintenance_off
+        stop "$from" "$to" "$source" "The database and the core files could not be saved."
+        return 1
+    fi
+    if swap && boundary && php_reload \
         && web_wp core update-db $network \
         && web_wp core verify-checksums; then
         # The translations are not a reason to put the old core back: a site
@@ -326,8 +341,12 @@ follow() {
     python3 -I "$HELPER" follow-ok "$to" "$from" <<<"$releases_json" \
         || die "the replica does not take WordPress $to"
     echo "the replica follows the primary: WordPress $from to $to"
+    if ! fetch "$to"; then
+        stop "$from" "$to" follow "The release could not be downloaded or verified."
+        return 1
+    fi
     save_core || die "the core files could not be saved; nothing was changed"
-    if fetch "$to" && swap && boundary && php_reload && web_wp core verify-checksums; then
+    if swap && boundary && php_reload && web_wp core verify-checksums; then
         status "done" "$from" "$to" follow ""
         return 0
     fi
@@ -413,10 +432,19 @@ if ! is_primary; then
         "This node is the replica of a cloud pair. Update WordPress on the primary node; the replica takes the same version by itself."
 fi
 
+# early MESSAGE: stop before an update. A request of wp-admin is already
+# removed, so wp-admin gets the reason in the status.
+early() {
+    if [ "$mode" = --request ]; then
+        status stopped "$(installed_version)" "$request_version" panel "$1. Nothing was changed."
+    fi
+    die "$1"
+}
+
 from=$(installed_version)
-is_version "$from" || die "cannot read the version of $WPROOT/wp-includes/version.php"
-releases_json=$(releases) || die "cannot read the releases of WordPress from $RELEASES_URL"
-allowed=$(targets "$from" <<<"$releases_json") || die "cannot read the releases of WordPress"
+is_version "$from" || early "cannot read the version of $WPROOT/wp-includes/version.php"
+releases_json=$(releases) || early "cannot read the releases of WordPress from $RELEASES_URL"
+allowed=$(targets "$from" <<<"$releases_json") || early "cannot read the releases of WordPress"
 latest=${allowed%%$'\n'*}
 branch_latest=${allowed##*$'\n'}
 

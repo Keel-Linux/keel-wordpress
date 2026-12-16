@@ -334,6 +334,10 @@ PY
     grep -qF "echo '<p>' . esc_html(\$line) . '</p>';" "$f"
     grep -qF "esc_html(\$log)" "$f"
     grep -qF 'keel-wordpress-update (as root)' "$f"
+    # every state the executor writes has its sentence
+    for state in running done stopped restored failed refused; do
+        grep -qF "case '$state':" "$f"
+    done
 }
 
 @test "recipe: the request directory, the work directory and the units are made at build" {
@@ -361,6 +365,8 @@ PY
         grep -qx 'NoNewPrivileges=yes' "$s"
         grep -qx 'SystemCallFilter=@system-service' "$s"
         grep -qx 'ProtectProc=invisible' "$s"
+        # timeout kills the wp-cli of the web user, another uid: CAP_KILL
+        grep -q '^CapabilityBoundingSet=.* CAP_KILL' "$s"
         grep -qx 'PrivateTmp=yes' "$s"
         grep -qx 'ProtectHome=read-only' "$s"
         grep -qx 'ConditionPathExists=/var/www/.keel-wordpress-ready' "$s"

@@ -111,6 +111,7 @@ EOF
     cat > "$STUBS/mysqldump" <<EOF
 #!/bin/bash
 echo "mysqldump \$*" >> "$CALLS"
+[ -e "$WPROOT/.maintenance" ] && echo "maintenance during the dump" >> "$CALLS"
 echo "-- the dump"
 exit \${KEEL_TEST_MYSQLDUMP_CODE:-0}
 EOF
@@ -469,8 +470,30 @@ _request() {
 
 # --- a failure puts the saved copy back ---------------------------------------
 
-@test "a download that fails puts the saved database and core back" {
+# The release is downloaded and verified before the site goes into
+# maintenance and before the dump: a failure there changes nothing, and no
+# old dump is loaded over writes that came after it.
+@test "a download that fails stops before anything changes" {
     _fail '*core download*'
+    run "$UPDATE"
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = stopped ]
+    [[ "$(_status message)" == *"Nothing was changed."* ]]
+    [ "$(_installed)" = 7.1.4 ]
+    run ! grep -q '^mysqldump' "$CALLS"
+    run ! grep -q "^mysql wordpress" "$CALLS"
+    [ ! -e "$WPROOT/.maintenance" ]
+    grep -q "stopped before it changed anything" "$S/mail"
+}
+
+@test "the database is saved with the site in maintenance" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -qx "maintenance during the dump" "$CALLS"
+}
+
+@test "a failure after the swap puts the saved database and core back" {
+    _fail "*core update-db*"
     run "$UPDATE"
     [ "$status" -eq 1 ]
     [ "$(_status state)" = restored ]
@@ -485,7 +508,7 @@ _request() {
     _fail "--allow-root --path=$STATE/work/stage core verify-checksums --version=7.2"
     run "$UPDATE"
     [ "$status" -eq 1 ]
-    [ "$(_status state)" = restored ]
+    [ "$(_status state)" = stopped ]
     [ "$(_installed)" = 7.1.4 ]
     [ -e "$WPROOT/wp-admin/old-only.php" ]
 }
@@ -521,9 +544,10 @@ _request() {
 @test "a database that cannot be saved stops the update before anything changes" {
     KEEL_TEST_MYSQLDUMP_CODE=1 run "$UPDATE"
     [ "$status" -eq 1 ]
-    [ "$(_status state)" = failed ]
-    [[ "$(_status message)" == *"nothing was changed"* ]]
-    run ! grep -q 'core download' "$CALLS"
+    [ "$(_status state)" = stopped ]
+    [[ "$(_status message)" == *"Nothing was changed."* ]]
+    [ -e "$WPROOT/wp-admin/old-only.php" ]
+    [ "$(_installed)" = 7.1.4 ]
     [ ! -e "$WPROOT/.maintenance" ]
 }
 
@@ -531,12 +555,12 @@ _request() {
     sed -i '/DB_NAME/d' "$WPROOT/wp-config.php"
     run "$UPDATE"
     [ "$status" -eq 1 ]
-    [ "$(_status state)" = failed ]
+    [ "$(_status state)" = stopped ]
     run ! grep -q '^mysqldump' "$CALLS"
 }
 
 @test "a copy that cannot be put back is a failure, said as one" {
-    _fail '*core download*'
+    _fail '*core update-db*'
     KEEL_TEST_MYSQL_CODE=1 run "$UPDATE"
     [ "$status" -eq 1 ]
     [ "$(_status state)" = failed ]
@@ -551,6 +575,18 @@ _request() {
     [ "$status" -eq 0 ]
     [ ! -e "$STATE/status.json" ]
     run ! grep -q 'curl' "$CALLS"
+}
+
+# The request is removed when it is read: a failure after that must still
+# leave an answer in wp-admin, or the button looks dead.
+@test "--request says so in wp-admin when api.wordpress.org cannot be read" {
+    _request '{"action":"core-update","version":"7.2","user":1,"time":1765800000}'
+    KEEL_TEST_CURL_FAIL=1 run "$UPDATE" --request
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = stopped ]
+    [ "$(_status to)" = 7.2 ]
+    [[ "$(_status message)" == *"cannot read the releases of WordPress"*"Nothing was changed."* ]]
+    [ ! -e "$STATE/requests/core-update.json" ]
 }
 
 @test "--request updates to the version of a valid request and removes it" {
@@ -690,6 +726,14 @@ _request() {
 }
 
 # --- the replica follows the primary ----------------------------------------------
+
+@test "--follow stops before anything changes when the release does not download" {
+    _fail '*core download*'
+    KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.2 run "$UPDATE" --follow
+    [ "$status" -eq 1 ]
+    [ "$(_status state)" = stopped ]
+    [ ! -e "$STATE/work/saved/core.tar" ]
+}
 
 @test "--follow does nothing on the primary" {
     KEEL_TEST_PRIMARY_VERSION=7.2 run "$UPDATE" --follow

@@ -269,7 +269,7 @@ WordPress keeps the automatic updates of plugins, themes and translations:
 ``AUTOMATIC_UPDATER_DISABLED``. The automatic update of each plugin and
 theme is off until the administrator turns it on in wp-admin.
 
-A node made from an image older than 19.0-27 has none of this. Copy the
+A node made from an image older than 19.0-28 has none of this. Copy the
 new files from this repository into it as root (``overlay/usr/local/sbin/
 keel-wordpress-update``, ``overlay/usr/lib/keel-wordpress/``,
 ``overlay/usr/share/keel-wordpress/mu-plugins/`` and

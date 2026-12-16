@@ -98,6 +98,8 @@ function keel_core_update_sentence($status)
             return sprintf('Keel updated WordPress from %s to %s.', $from, $to);
         case 'restored':
             return sprintf('The update of WordPress from %s to %s failed. Keel put the saved database and core files back. %s', $from, $to, $message);
+        case 'stopped':
+            return sprintf('The update of WordPress from %s to %s stopped before it changed anything. %s', $from, $to, $message);
         case 'failed':
             return sprintf('The update of WordPress from %s to %s failed, and Keel could not put everything back. Ask the administrator of the server. %s', $from, $to, $message);
         case 'refused':
@@ -128,7 +130,7 @@ function keel_core_update_notice()
     $log = '';
     if ($status !== null) {
         $lines[] = keel_core_update_sentence($status);
-        if (in_array($status['state'], array('restored', 'failed', 'refused'), true)) {
+        if (in_array($status['state'], array('stopped', 'restored', 'failed', 'refused'), true)) {
             $class = 'notice-error';
         } elseif ($status['state'] === 'done' && $class !== 'notice-error') {
             $class = 'notice-success';

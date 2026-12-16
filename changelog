@@ -1,11 +1,5 @@
-keel-wordpress-19.0 (27) keel; urgency=medium
+keel-wordpress-19.0 (28) keel; urgency=medium
 
-  * keel-wp (and turnkey-wp) with no arguments prints the wp-cli help
-    again. The wrapper quoted its arguments with printf '%q ', which
-    prints '' once when there are no arguments, so wp-cli read an empty
-    command and answered "'' is not a registered wp command". The
-    arguments are now quoted only when there are some. An empty argument
-    that the caller gives is still passed on.
   * The Update button of wp-admin updates the WordPress core (decision
     0107 of the handbook). Before, it failed with "some files could not
     be copied": the core is root owned. The must-use plugin
@@ -34,6 +28,16 @@ keel-wordpress-19.0 (27) keel; urgency=medium
   * wp-content/upgrade-temp-backup stays the web user's after a core
     update; a root owned one made every plugin update of wp-admin fail.
 
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 16 Dec 2026 18:00:00 +0000
+
+keel-wordpress-19.0 (27) keel; urgency=medium
+
+  * keel-wp (and turnkey-wp) with no arguments prints the wp-cli help
+    again. The wrapper quoted its arguments with printf '%q ', which
+    prints '' once when there are no arguments, so wp-cli read an empty
+    command and answered "'' is not a registered wp command". The
+    arguments are now quoted only when there are some. An empty argument
+    that the caller gives is still passed on.
  -- KeelLinux maintainers <admin@keellinux.org>  Wed, 16 Dec 2026 12:00:00 +0000
 
 keel-wordpress-19.0 (26) keel; urgency=medium
