@@ -1,3 +1,26 @@
+keel-wordpress-19.0 (31) keel; urgency=medium
+
+  * A signal (the time limit of a unit, TERM, INT or HUP) no longer
+    leaves a replica half updated: keel-wordpress-update --follow puts
+    all its saved core files back and says so in the status ("restored");
+    before the copy of the core files it stops and changes nothing.
+  * A signal during --held-restore or --held-keep keeps the update held:
+    the site stays in maintenance and the cron job of WordPress stays
+    held. The result is written to the status before the hold is
+    removed.
+  * After a --held-restore that did not end, the database can be only
+    partly put back: --held-keep is refused, and the status tells the
+    administrator to run --held-restore again.
+  * A --held-restore that cannot put the copy back holds the update again
+    (maintenance on, cron job held), as the core files it removed held
+    the maintenance file.
+  * The last steps of a run (maintenance off, cron job free, the final
+    status) ignore a signal, so a signal there leaves no status
+    "running". A second signal does not stop the trap. The units give the
+    trap 5 minutes (TimeoutStopSec).
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Thu, 17 Dec 2026 06:00:00 +0000
+
 keel-wordpress-19.0 (30) keel; urgency=medium
 
   * No write to the database is lost by a core update. The maintenance

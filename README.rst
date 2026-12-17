@@ -280,9 +280,13 @@ before the copy, before the upgrade of the database and after it:
       keel-wordpress-update --held-restore   # put the saved copy back
       keel-wordpress-update --held-keep      # keep the site as it is
 
-A run that is stopped (the 90 minute limit of the unit, or a signal) after
+A run that is stopped (the time limit of the unit, or a signal) after
 the copy of the database is held the same way; before the copy it changes
-nothing.
+nothing. A stopped ``--held-restore`` or ``--held-keep`` keeps the hold.
+After a ``--held-restore`` that did not end, the database can be only
+partly put back: Keel refuses ``--held-keep``, and you run
+``--held-restore`` again. A stopped ``--follow`` on the replica puts its
+saved core files back.
 
 A restored run ends with success for systemd: the status, wp-admin and the
 mail to root say what happened. Over SSH it ends with an error.
