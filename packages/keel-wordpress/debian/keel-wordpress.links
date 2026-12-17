@@ -1,0 +1,9 @@
+usr/share/keel-wordpress/nginx/keel-default.conf etc/nginx/keel-default.d/60-keel-wordpress.conf
+usr/share/keel-wordpress/nginx/keel-front.conf etc/nginx/keel-front.d/60-keel-wordpress.conf
+usr/share/keel-wordpress/nginx/keel-static.conf etc/nginx/keel-static.d/60-keel-wordpress.conf
+usr/share/keel-wordpress/coraza/keel-wordpress-before.conf etc/coreruleset/plugins/keel-wordpress-before.conf
+usr/share/keel-wordpress/cron/wordpress-cron etc/cron.d/wordpress-cron
+usr/bin/keel-wp usr/bin/turnkey-wp
+usr/sbin/keel-wordpress-update usr/sbin/turnkey-wordpress-update
+usr/share/man/man1/keel-wp.1.gz usr/share/man/man1/turnkey-wp.1.gz
+usr/share/man/man8/keel-wordpress-update.8.gz usr/share/man/man8/turnkey-wordpress-update.8.gz

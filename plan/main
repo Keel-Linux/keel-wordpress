@@ -25,3 +25,7 @@ w3m                 /* the text browser the update tooling uses */
 inithooks
 confconsole
 keel
+/* the files of this appliance that apt upgrades on a node: commands,
+   units, must-use plugins, routes, rules, cron job and manifest (handbook
+   decision 0109); built from packages/keel-wordpress of this repository */
+keel-wordpress

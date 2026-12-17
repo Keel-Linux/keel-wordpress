@@ -1,0 +1,17 @@
+#!/bin/sh
+# keel-wordpress: on configure, /usr/lib/keel-wordpress/maintainer moves
+# the copies of an older image out of the way and runs
+# keel-wordpress-update --setup (both on the first install only, $2 empty),
+# links the must-use plugins and reloads nginx (handbook decision 0109; the
+# steps and the reasons are in that script). A failure is a warning: a half
+# configured package stops every apt run of the node.
+set -e
+
+if [ "$1" = configure ]; then
+    /usr/lib/keel-wordpress/maintainer configure "$2" \
+        || echo "keel-wordpress: warning: /usr/lib/keel-wordpress/maintainer failed" >&2
+fi
+
+#DEBHELPER#
+
+exit 0

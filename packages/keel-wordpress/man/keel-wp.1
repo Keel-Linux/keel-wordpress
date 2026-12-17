@@ -1,0 +1,41 @@
+.TH KEEL-WP 1 2026-12-16 keel-wordpress "Keel Linux"
+.SH NAME
+keel-wp, turnkey-wp \- wp-cli for the WordPress of a Keel node
+.SH SYNOPSIS
+.B keel-wp
+.RI [ wp-cli-arguments ...]
+.SH DESCRIPTION
+.B keel-wp
+runs wp-cli
+.RI ( /usr/local/bin/wp )
+on
+.I /var/www/wordpress
+as the web server user
+.RB ( www-data ),
+never as root, from any directory. With no arguments it shows the help of
+wp-cli.
+.PP
+.B turnkey-wp
+is a link to
+.BR keel-wp ,
+so that a command from the documentation of TurnKey Linux continues to
+work.
+.SH ENVIRONMENT
+.TP
+.B WP_DIR
+The WordPress directory (default
+.IR /var/www/wordpress ).
+.TP
+.B WP_USR
+The user that runs wp-cli (default
+.BR www-data ).
+.TP
+.B DEBUG
+When set, the script shows each command that it runs.
+.SH EXAMPLES
+.nf
+keel-wp core version
+keel-wp plugin list
+.fi
+.SH SEE ALSO
+.BR keel-wordpress-update (8)

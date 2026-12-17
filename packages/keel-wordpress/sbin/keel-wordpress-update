@@ -60,6 +60,9 @@ STATE="${KEEL_TEST_STATE:-/var/lib/keel-wordpress}"
 ROLE_FILE="${KEEL_TEST_ROLE_FILE:-/var/lib/keel/role}"
 MU_SOURCE="${KEEL_TEST_MU_SOURCE:-/usr/share/keel-wordpress/mu-plugins}"
 HELPER="${KEEL_TEST_HELPER:-/usr/lib/keel-wordpress/update-helper.py}"
+# the owner that the check of the directories of the must-use plugins
+# accepts: root on a node
+DIR_UID="${KEEL_TEST_DIR_UID:-0}"
 RELEASES_URL=https://api.wordpress.org/core/stable-check/1.0/
 REQUEST="$STATE/requests/core-update.json"
 STATUS="$STATE/status.json"
@@ -595,15 +598,33 @@ follow_back() {
 }
 
 # setup: what an existing node needs of this version of the appliance.
+# root_dir PATH: PATH is a directory, not a link, of root, and no group or
+# other user can write it (stat does not follow a link here).
+root_dir() {
+    local owner mode
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    read -r owner mode < <(stat -c '%u %a' "$1") || return 1
+    [ "$owner" = "$DIR_UID" ] && [ $((8#$mode & 8#022)) -eq 0 ]
+}
+
 setup() {
-    local name
+    local name mu="$WPROOT/wp-content/mu-plugins"
     install -d -o root -g root -m 0755 "$STATE"
     install -d -o root -g "$WP_USER" -m 0730 "$STATE/requests"
     install -d -o root -g root -m 0700 "$WORK"
     [ -e "$CRON_LOCK" ] || install -m 0644 /dev/null "$CRON_LOCK"
-    install -d -o root -g root -m 0755 "$WPROOT/wp-content/mu-plugins"
+    # A link, not a copy: the package keel-wordpress ships the plugins, so
+    # an upgrade of the package changes them on the node. Root makes the
+    # links only in directories that no other user can write: in another
+    # one, the web user could put a link to a directory of the system in
+    # the place of mu-plugins between the check and the use.
+    for name in "$WPROOT" "$WPROOT/wp-content"; do
+        root_dir "$name" || die "$name is not a directory of root that only root can write; no link is made in it"
+    done
+    [ -e "$mu" ] || [ -L "$mu" ] || mkdir -m 0755 "$mu"
+    root_dir "$mu" || die "$mu is not a directory of root that only root can write; no link is made in it"
     for name in "$MU_SOURCE"/*.php; do
-        install -m 0644 "$name" "$WPROOT/wp-content/mu-plugins/${name##*/}"
+        ln -sfT "$name" "$mu/${name##*/}"
     done
     # WordPress keeps its own updates of plugins, themes and translations,
     # with the per item switches of wp-admin; only the core is Keel's.

@@ -4,41 +4,44 @@ Standard: decisions 0003 (90 percent per repository, 95 for code the project
 writes) and 0004 (bats plus kcov for shell; a build and a boot on LXC as the
 acceptance test of a recipe, docs/org-plan.md section 1).
 
-## Measured 2026-11-05, the core update rows 2026-12-17
+## Measured 2026-11-05, the core update and package rows 2026-12-17
 
 | File | Test | Lines | Note |
 | --- | --- | --- | --- |
 | `overlay/usr/lib/inithooks/lib/wordpress.sh` | `tests/wordpress.bats` (59 tests) | 99.23 percent (129/130) under kcov | every function and every branch, and the role of the node, the schema statement, the statements of the database account and the replica rule |
 | `overlay/usr/lib/inithooks/firstboot.d/40wordpress` | `tests/hook.bats` (65 tests) | 98.84 percent (85/86) under kcov | the hook itself, run for real, on a primary, a standalone node and a replica; the account it gives its password by standard input; the deferral of a headless boot through inithooks' `lib/console.sh` (a stand-in), with and without `console_deferred` |
-| `overlay/usr/local/bin/keel-wp` | `tests/wrappers.bats` (18 tests) | 100 percent (11/11) under kcov | both cache branches, the quoting, the exit code it hands back, `DEBUG`, and the `turnkey-wp` link run for real |
-| `overlay/usr/local/sbin/keel-wordpress-update` | `tests/core-update.bats` (120 tests) | 98.12 percent (365/372) under kcov | the root executor of decision 0107: the guards, the operator, the request of wp-admin (valid, refused, forged, a link, a directory, a replica), the daily timer, the replica that follows the primary, `--setup` (with the repair of an `upgrade-temp-backup` the old command gave to root), each step made to fail and the saved copy put back, the hold of the cron job, the checksums of the database that decide between a restore and a held update, --held-restore and --held-keep, a run stopped by a signal in each phase (an update, the put back of a failed update, a --follow of the replica, a --held-restore and a --held-keep; the signal goes to the process group, as systemd sends it), no fd 7 for the web user, the boundary, and the names it must not take from the environment. The lines not run: the branch where a replica cannot put its old core back either (it needs `tar` to fail after it succeeded), the empty case of the trap for a run that has no phase, and the line of the trap that kcov does not count after `exit` |
-| `overlay/usr/lib/keel-wordpress/update-helper.py` | `tests/test_update_helper.py` (30 unittest tests), run by `tests/update-helper.bats` (5 tests) | 96 percent of statements and branches under coverage.py (`python3 -m coverage run --branch -m unittest`) | the JSON of the executor: the two targets from api.wordpress.org, the version order, the rule of the replica (newer, not insecure, newest of its branch), the request (link, FIFO, directory, size, fields, action, version, user), the status created 0640; the 5 lines not measured are the `__main__` block, which `update-helper.bats` runs |
-| `overlay/usr/share/keel-wordpress/mu-plugins/keel-core-update.php` | `tests/recipe.bats` (4 tests) and the real test of 0107 | integration only | the button writes the request only for the core actions, with the capability and the nonce of WordPress, and runs no command; the notice escapes what it shows; `conf.d/main` has PHP lint every must-use plugin |
+| `packages/keel-wordpress/bin/keel-wp` | `tests/wrappers.bats` (15 tests) | 100 percent (11/11) under kcov | both cache branches, the quoting, the exit code it hands back, `DEBUG`, and the `turnkey-wp` link run for real |
+| `packages/keel-wordpress/sbin/keel-wordpress-update` | `tests/core-update.bats` (123 tests) | 98.16 percent (373/380) under kcov | the root executor of decision 0107: the guards, the operator, the request of wp-admin (valid, refused, forged, a link, a directory, a replica), the daily timer, the replica that follows the primary, `--setup` (with the repair of an `upgrade-temp-backup` the old command gave to root), each step made to fail and the saved copy put back, the hold of the cron job, the checksums of the database that decide between a restore and a held update, --held-restore and --held-keep, a run stopped by a signal in each phase (an update, the put back of a failed update, a --follow of the replica, a --held-restore and a --held-keep; the signal goes to the process group, as systemd sends it), no fd 7 for the web user, the boundary, and the names it must not take from the environment. The lines not run: the branch where a replica cannot put its old core back either (it needs `tar` to fail after it succeeded), the empty case of the trap for a run that has no phase, and the line of the trap that kcov does not count after `exit` |
+| `packages/keel-wordpress/lib/update-helper.py` | `tests/test_update_helper.py` (30 unittest tests), run by `tests/update-helper.bats` (5 tests) | 96 percent of statements and branches under coverage.py (`python3 -m coverage run --branch -m unittest`) | the JSON of the executor: the two targets from api.wordpress.org, the version order, the rule of the replica (newer, not insecure, newest of its branch), the request (link, FIFO, directory, size, fields, action, version, user), the status created 0640; the 5 lines not measured are the `__main__` block, which `update-helper.bats` runs |
+| `packages/keel-wordpress/mu-plugins/keel-core-update.php` | `tests/recipe.bats` (4 tests) and the real test of 0107 | integration only | the button writes the request only for the core actions, with the capability and the nonce of WordPress, and runs no command; the notice escapes what it shows; `conf.d/main` has PHP lint every must-use plugin |
+| `packages/keel-wordpress/lib/maintainer` | `tests/maintainer.bats` (43 tests) | 100 percent (116/116) under kcov | what the postinst and the prerm of the package keel-wordpress do as root on every node (decision 0109): the copies of an older image in `/usr/local` and `/etc/systemd/system` moved to `/var/backups/keel-wordpress` (owned ones left), the links of the must-use plugins (a copy, an old link, a directory, a link that cannot be made, a plugin the package does not ship any more), `--setup` only on a configured machine, `nginx -t` before the reload, the recheck of Coraza, the lock of the cron job, the first install against an upgrade, the checks of the plugin directories, every failure a warning (also in the system log) |
+| `packages/keel-wordpress/debian/` | `tests/package.bats` (15 tests, job "packages / build") and lintian | not measured (built and read back) | the package built with `dpkg-buildpackage` and linted with `--fail-on error,warning`: the files, the links in `/etc`, no conffile, the units, the order of the maintainer scripts; the real install, upgrade and remove on nodes of 19.0-22 and 19.0-26 is the evidence of the pull request |
 | `tests/lib/boot-test-lib.sh` | `tests/boot-test.bats` (65 tests) | 98.73 percent (234/237) under kcov | parsing, addresses, deadlines, the container marks, every verdict, the status of each route of the site, and the image carrying none of the build time files, nothing of the stack check of lnmp and a signed apt source |
 | `bin/keel-project-packages` | `tests/project-packages.bats` (6 tests) | 100 percent (32/32) under kcov | shared with keel-lnmp: each project package is at the candidate of the Keel archive |
-| `bin/keel-wordpress-image-check` | `tests/image-check.bats` (24 tests) | 98.00 percent (49/50) under kcov | the build time check of the image: no Apache, sockets masked, PHP-FPM enabled, no `wp-config.php`, no schema, no cron job through the web server, nothing of the stack check of lnmp |
+| `bin/keel-wordpress-image-check` | `tests/image-check.bats` (31 tests) | 98.63 percent (72/73) under kcov | the build time check of the image: no Apache, sockets masked, PHP-FPM enabled, no `wp-config.php`, no schema, no cron job through the web server, nothing of the stack check of lnmp; the package keel-wordpress installed, its links in `/etc` and in `mu-plugins`, its timers enabled, no copy of its commands in `/usr/local` |
 | `overlay/usr/lib/inithooks/bin/wordpress.py` | `tests/dialog.bats` (8 tests) | not measured (kcov measures the shell) | dialog wrapper, run as the hook runs it inside a pseudo terminal: the answers reach the hook and the boxes are drawn on the terminal; with every open by path refused (`pct enter`), the terminal on standard input or standard error is duplicated |
-| `overlay/etc/nginx/keel-default.d/60-keel-wordpress.conf` | `tests/nginx.bats` (24 tests) | not measured (nginx configuration) | the refusals, the order of the locations, the PHP handler and the catch-all; `conf.d/main` runs `nginx -t` on it at the build, and the boot test asks each route |
-| `overlay/etc/coreruleset/plugins/keel-wordpress-before.conf` | `tests/waf.bats` (5 tests) | not measured (Core Rule Set configuration) | the one exclusion of the REST API, read by the rule set before its own rules; the cross-site test saves a post through it |
-| `overlay/usr/share/keel/appliances/wordpress.yaml` | `tests/manifest.bats` (16 tests) | not measured | keel validates it and the three example specs, and holds them against the `overlays.syncthing` rule of `keel spec apply`, when `KEEL_SRC` names a checkout of keel |
+| `packages/keel-wordpress/nginx/keel-default.conf` | `tests/nginx.bats` (24 tests) | not measured (nginx configuration) | the refusals, the order of the locations, the PHP handler and the catch-all; `conf.d/main` runs `nginx -t` on it at the build, and the boot test asks each route |
+| `packages/keel-wordpress/coraza/keel-wordpress-before.conf` | `tests/waf.bats` (5 tests) | not measured (Core Rule Set configuration) | the one exclusion of the REST API, read by the rule set before its own rules; the cross-site test saves a post through it |
+| `packages/keel-wordpress/wordpress.yaml` | `tests/manifest.bats` (16 tests) | not measured | keel validates it and the three example specs, and holds them against the `overlays.syncthing` rule of `keel spec apply`, when `KEEL_SRC` names a checkout of keel |
 | `overlay/usr/lib/inithooks/lib/*.php` | the boot test | integration only | two PHP files `wp eval-file` runs; `conf.d/main` has PHP lint them |
 | `conf.d/main` | the build | integration only | build time script, 0004 pragmatic limits |
 | `tests/boot-test.sh` | itself | integration only | the thin main of the acceptance test: keel and LXC as root |
 
-Total over the seven measured shell files: all above **97 percent**, 488 bats
+Total over the eight measured shell files: all above **97 percent**, 556 bats
 tests, none failing (2026-12-17). `tests/coverage.sh` fails below `COVERAGE_THRESHOLD`,
 which the workflow sets to **97**, the lowest measured file. It is only ever
 raised (decision 0006).
 
     $ COVERAGE_THRESHOLD=97 tests/coverage.sh
     kcov line coverage (threshold 97 percent):
-     100.00  32/32  keel-project-packages
-      98.00  49/50  keel-wordpress-image-check
      100.00  11/11  keel-wp
-      99.23  129/130  wordpress.sh
-      98.84  85/86  40wordpress
-      98.76  319/323  keel-wordpress-update
-      98.73  234/237  boot-test-lib.sh
+     100.00  32/32  keel-project-packages
+     100.00  116/116  maintainer
+      98.63  72/73  keel-wordpress-image-check
+      99.04  103/104  wordpress.sh
+      98.81  83/84  40wordpress
+      98.16  373/380  keel-wordpress-update
+      98.50  263/267  boot-test-lib.sh
 
 The move to nginx removed four measured files of the old recipe: the archive
 check, the two conf scripts that enabled the signed archive, and their tests.
@@ -48,7 +51,7 @@ lnmp, so this recipe has no archive scaffolding of its own.
 ### The two operator commands, and the link beside each
 
 `keel-wp` and `keel-wordpress-update` are the commands an operator types, and
-they are written by this overlay, so decision 0003's 95 percent applies to
+they are written by this repository, so decision 0003's 95 percent applies to
 them. They were at nothing until 2026-09-28 and are now at 100 percent of
 their lines with every branch driven: the cache directory both present and
 absent, a `chown` that fails, the exit code handed back, `DEBUG`, the root
@@ -68,19 +71,9 @@ value equal to `$USER`, neither assertion could tell the two apart.
 The compatibility names `turnkey-wp` and `turnkey-wordpress-update` are
 symlinks (decision 0015 of the handbook) and are **run**, not inspected.
 `test -L` says a link exists; it does not say the appliance still answers to
-the old name. Two of those tests copy the whole overlay with `cp -TdR`, which
-is literally what `fab-apply-overlay` executes, do it twice because the
-Makefile applies this overlay twice, and then run the copied command. That is
-the build's own copy step, so the link is proved to survive it rather than
-assumed to.
-
-What makes it survive is worth stating correctly, because a copy step is the
-kind of thing that gets written again from this note. `-R` copies a symlink as
-a symlink unless `-L` is given: `-P` is already the default under `-R`, and
-`-d` only adds `--preserve=links`, which is about **hard** links and does
-nothing for this. So the property is the absence of `-L`, not the presence of
-`-d`, and a test asserts exactly that: a plain `cp -TR` still yields a working
-`turnkey-wp`, and `cp -TLR` turns it into a second regular file.
+the old name. Since the package keel-wordpress (decision 0109) ships them,
+`tests/package.bats` reads the links back from the built package; until then
+two tests copied the overlay with `cp -TdR`, as `fab-apply-overlay` does.
 
 ### The five lines that are not covered, and why
 

@@ -14,7 +14,7 @@ bats_require_minimum_version 1.5.0
 
 setup() {
     REPO="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
-    RULES="$REPO/overlay/etc/coreruleset/plugins/keel-wordpress-before.conf"
+    RULES="$REPO/packages/keel-wordpress/coraza/keel-wordpress-before.conf"
 }
 
 rules() {

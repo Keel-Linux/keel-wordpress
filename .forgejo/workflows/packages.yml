@@ -1,0 +1,49 @@
+# Forgejo copy of .github/workflows/packages.yml (decision 0056): the same
+# jobs, with a runs-on line on each call of a reusable workflow,
+# because Forgejo runs a called workflow on the runner of the caller.
+# The package keel-wordpress of packages/keel-wordpress (handbook decision
+# 0109). The check is "build / trixie".
+#
+# build: the package is built, source and binary, with dpkg-buildpackage
+# and linted with lintian, any error or warning failing, on trixie, the
+# release it is for; then tests/package.bats builds it again and reads back
+# its fields, its files, the links in /etc, the units and the maintainer
+# scripts. What the maintainer scripts do is tested by tests/maintainer.bats
+# (the coverage job) and on real nodes (the evidence of the pull request
+# that changes them). Nothing is signed or published: publishing is the
+# maintainer's attended release (Keel-Linux/apt, docs/build-host.md).
+#
+# The job runs in a Debian trixie system container, an unprivileged LXC
+# container on the self-hosted runner keel-lxc-1, through the reusable
+# workflow lxc-trixie.yml of Keel-Linux/.github, as keel-web's does. Keel
+# runs no application containers in CI.
+name: packages
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: keel-lxc
+    uses: keel-linux/.github/.github/workflows/lxc-trixie.yml@main
+    with:
+      timeout: 15
+      artifact-dir: dist
+      artifact-name: keel-wordpress-deb
+      run: |
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends \
+          ca-certificates git build-essential debhelper lintian bats
+        work="$(mktemp -d)"
+        cp -a packages/keel-wordpress "$work/src"
+        (cd "$work/src" && dpkg-buildpackage -us -uc)
+        lintian --fail-on error,warning --info --display-info \
+          "$work"/keel-wordpress_*.changes
+        mkdir -p dist
+        cp "$work"/*.deb "$work"/*.dsc "$work"/*.tar.* "$work"/*.changes dist/
+        KEEL_PACKAGE_TEST=1 bats tests/package.bats

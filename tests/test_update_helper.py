@@ -1,4 +1,4 @@
-"""Unit tests of overlay/usr/lib/keel-wordpress/update-helper.py (decision 0107).
+"""Unit tests of packages/keel-wordpress/lib/update-helper.py (decision 0107).
 
 Run by tests/update-helper.bats with the standard library only:
     python3 -m unittest discover -s tests -p 'test_update_helper.py'
@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-HELPER = pathlib.Path(__file__).resolve().parent.parent / "overlay/usr/lib/keel-wordpress/update-helper.py"
+HELPER = pathlib.Path(__file__).resolve().parent.parent / "packages/keel-wordpress/lib/update-helper.py"
 spec = importlib.util.spec_from_file_location("update_helper", HELPER)
 helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)

@@ -1,0 +1,14 @@
+#!/bin/sh
+# keel-wordpress: on remove, the links of the must-use plugins in
+# /var/www/wordpress go, while the script that knows them is still there.
+# An upgrade keeps them.
+set -e
+
+if [ "$1" = remove ] && [ -x /usr/lib/keel-wordpress/maintainer ]; then
+    /usr/lib/keel-wordpress/maintainer remove \
+        || echo "keel-wordpress: warning: the links of the must-use plugins were not removed" >&2
+fi
+
+#DEBHELPER#
+
+exit 0

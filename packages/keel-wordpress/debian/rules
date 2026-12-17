@@ -1,0 +1,36 @@
+#!/usr/bin/make -f
+# The files beside debian/ are installed under the names that the node uses
+# (handbook decision 0109). The nginx routes, the Coraza rules and the cron
+# job go to /usr/share/keel-wordpress, and debian/keel-wordpress.links
+# makes the links in /etc that nginx, the Core Rule Set and cron read. A
+# link is never a conffile, so an upgrade always changes them. The TurnKey
+# names of the two commands are links too (decision 0015). The units go to
+# /usr/lib/systemd/system; dh_installsystemd enables the path unit and the
+# two timers and starts them on a machine.
+
+PKG = debian/keel-wordpress
+SHARE = $(PKG)/usr/share/keel-wordpress
+
+%:
+	dh $@
+
+execute_after_dh_auto_install:
+	install -D -m 0755 bin/keel-wp $(PKG)/usr/bin/keel-wp
+	install -D -m 0755 sbin/keel-wordpress-update $(PKG)/usr/sbin/keel-wordpress-update
+	install -D -m 0755 lib/update-helper.py $(PKG)/usr/lib/keel-wordpress/update-helper.py
+	install -D -m 0755 lib/maintainer $(PKG)/usr/lib/keel-wordpress/maintainer
+	install -D -m 0644 -t $(SHARE)/mu-plugins mu-plugins/*.php
+	install -D -m 0644 -t $(SHARE)/nginx nginx/keel-default.conf nginx/keel-front.conf nginx/keel-static.conf
+	install -D -m 0644 coraza/keel-wordpress-before.conf $(SHARE)/coraza/keel-wordpress-before.conf
+	install -D -m 0644 cron/wordpress-cron $(SHARE)/cron/wordpress-cron
+	install -D -m 0644 wordpress.yaml $(PKG)/usr/share/keel/appliances/wordpress.yaml
+	install -D -m 0644 -t $(PKG)/usr/lib/systemd/system systemd/*.service systemd/*.timer systemd/*.path
+
+# The services start only from the path unit and the timers; they have no
+# [Install] section. The package never starts, stops or restarts one on an
+# upgrade: a start would run an update, a stop would break a running one.
+# On an upgrade the path unit and the timers are restarted; a remove stops
+# all of them.
+override_dh_installsystemd:
+	dh_installsystemd --no-start --no-stop-on-upgrade keel-wordpress-update.service keel-wordpress-update-minor.service keel-wordpress-update-follow.service
+	dh_installsystemd keel-wordpress-update.path keel-wordpress-update-minor.timer keel-wordpress-update-follow.timer

@@ -11,8 +11,8 @@ bats_require_minimum_version 1.5.0
 
 setup() {
     REPO="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
-    ROUTE="$REPO/overlay/etc/nginx/keel-default.d/60-keel-wordpress.conf"
-    FRONT="$REPO/overlay/etc/nginx/keel-front.d/60-keel-wordpress.conf"
+    ROUTE="$REPO/packages/keel-wordpress/nginx/keel-default.conf"
+    FRONT="$REPO/packages/keel-wordpress/nginx/keel-front.conf"
 }
 
 route() {
@@ -167,7 +167,7 @@ at() {
 # /etc/nginx/keel-static.d/ sets (keel-web 0.4.2). It is the root of the
 # route: the same files, and nothing else.
 @test "static: the layer sets the root of the static files of the front, the root of the route" {
-    local static="$REPO/overlay/etc/nginx/keel-static.d/60-keel-wordpress.conf"
+    local static="$REPO/packages/keel-wordpress/nginx/keel-static.conf"
     [ -f "$static" ]
     [ "$(grep -vE '^\s*(#|$)' "$static")" = "root /var/www/wordpress;" ]
     route | grep -qF 'root /var/www/wordpress;'

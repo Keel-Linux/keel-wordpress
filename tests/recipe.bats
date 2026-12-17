@@ -99,9 +99,9 @@ code() {
 }
 
 @test "recipe: PHP runs as the web user of nginx and the cron job does not use the web" {
-    run code "$REPO/overlay/etc/cron.d/wordpress-cron"
+    run code "$REPO/packages/keel-wordpress/cron/wordpress-cron"
     run ! grep -E 'curl|wp-cron.php' <<< "$output"
-    code "$REPO/overlay/etc/cron.d/wordpress-cron" \
+    code "$REPO/packages/keel-wordpress/cron/wordpress-cron" \
         | grep -qF '/usr/local/bin/wp --path=/var/www/wordpress cron event run --due-now'
 }
 
@@ -109,16 +109,16 @@ code() {
 # the core holds the job, so nothing writes to the database after its copy
 # (decision 0107).
 @test "recipe: the cron job does not start while the core update holds it, and runs under its lock" {
-    job=$(code "$REPO/overlay/etc/cron.d/wordpress-cron" | grep -E '^\*/5')
+    job=$(code "$REPO/packages/keel-wordpress/cron/wordpress-cron" | grep -E '^\*/5')
     [[ "$job" == *"&& [ ! -e /var/lib/keel-wordpress/cron-hold ] &&"* ]]
     [[ "$job" == *"&& flock -n -s /var/lib/keel-wordpress/cron.lock /usr/local/bin/wp --path=/var/www/wordpress cron event run --due-now"* ]]
-    grep -qx 'CRON_HOLD="$STATE/cron-hold"' "$REPO/overlay/usr/local/sbin/keel-wordpress-update"
-    grep -qx 'CRON_LOCK="$STATE/cron.lock"' "$REPO/overlay/usr/local/sbin/keel-wordpress-update"
+    grep -qx 'CRON_HOLD="$STATE/cron-hold"' "$REPO/packages/keel-wordpress/sbin/keel-wordpress-update"
+    grep -qx 'CRON_LOCK="$STATE/cron.lock"' "$REPO/packages/keel-wordpress/sbin/keel-wordpress-update"
     code "$REPO/conf.d/main" | grep -qF 'install -o root -g root -m 0644 /dev/null /var/lib/keel-wordpress/cron.lock'
 }
 
 @test "recipe: the must-use plugin stops the cron of WordPress while the core update holds it" {
-    f="$REPO/overlay/usr/share/keel-wordpress/mu-plugins/keel-core-update.php"
+    f="$REPO/packages/keel-wordpress/mu-plugins/keel-core-update.php"
     grep -qF "const KEEL_CORE_UPDATE_CRON_HOLD = '/var/lib/keel-wordpress/cron-hold';" "$f"
     grep -qF "defined('DOING_CRON') && DOING_CRON" "$f"
     grep -qF "WP_CLI::add_hook('before_invoke:cron event run'" "$f"
@@ -129,7 +129,7 @@ code() {
 }
 
 @test "recipe: the cron job waits for the mark of a ready site" {
-    job=$(code "$REPO/overlay/etc/cron.d/wordpress-cron" | grep -E '^\*/5')
+    job=$(code "$REPO/packages/keel-wordpress/cron/wordpress-cron" | grep -E '^\*/5')
     [[ "$job" == *"www-data [ -e /var/www/.keel-wordpress-ready ] && "* ]]
     grep -qx 'WORDPRESS_READY="${WORDPRESS_READY:-/var/www/.keel-wordpress-ready}"' \
         "$REPO/overlay/usr/lib/inithooks/lib/wordpress.sh"
@@ -142,7 +142,7 @@ code() {
 # node is a replica and the server answers that it takes writes (0). A server
 # that cannot be asked gets no run: its events would fail too.
 @test "recipe: the cron job runs only on a node that keel does not call a replica and whose server takes writes" {
-    job=$(code "$REPO/overlay/etc/cron.d/wordpress-cron" | grep -E '^\*/5')
+    job=$(code "$REPO/packages/keel-wordpress/cron/wordpress-cron" | grep -E '^\*/5')
     [[ "$job" == *"SELECT @@global.read_only"* ]]
     [[ "$job" == *"! grep -qx role=replica /var/lib/keel/role"* ]]
     [[ "$job" == *'= 0 ] && flock -n -s /var/lib/keel-wordpress/cron.lock /usr/local/bin/wp'* ]]
@@ -285,10 +285,10 @@ PY
 # On the read-only replica of a cloud pair a login cannot be recorded, and
 # the login page came back empty after a good password (BR2, 2026-11-06).
 @test "recipe: the replica notice is a must-use plugin of the image" {
-    f="$REPO/overlay/usr/share/keel-wordpress/mu-plugins/keel-replica.php"
+    f="$REPO/packages/keel-wordpress/mu-plugins/keel-replica.php"
     [ -f "$f" ]
-    code "$REPO/conf.d/main" | grep -qF 'install -D -m 0644 /usr/share/keel-wordpress/mu-plugins/keel-replica.php'
-    grep -qF '"$WPROOT/wp-content/mu-plugins/keel-replica.php"' "$REPO/conf.d/main"
+    # a link to the file of the package keel-wordpress (decision 0109)
+    code "$REPO/conf.d/main" | grep -qx '/usr/lib/keel-wordpress/maintainer links'
     # it asks the server, shows the notice and refuses a login only when read only
     grep -qF "get_var('SELECT @@global.read_only')" "$f"
     grep -qF "add_filter('login_message'" "$f"
@@ -302,7 +302,7 @@ PY
 # wp-content/uploads, a replicated path: the replica held files that are
 # not the primary's. The upload is now refused before the file is moved.
 @test "recipe: the replica refuses an upload before the file is written" {
-    f="$REPO/overlay/usr/share/keel-wordpress/mu-plugins/keel-replica.php"
+    f="$REPO/packages/keel-wordpress/mu-plugins/keel-replica.php"
     grep -qF "add_filter('wp_handle_upload_prefilter', 'keel_replica_refuse_upload');" "$f"
     grep -qF "add_filter('wp_handle_sideload_prefilter', 'keel_replica_refuse_upload');" "$f"
     grep -qF "\$file['error'] = KEEL_REPLICA_UPLOAD_MESSAGE;" "$f"
@@ -317,17 +317,16 @@ PY
 # turns the button into a request that the root units of Keel carry out.
 
 @test "recipe: the core update plugin is a must-use plugin of the image" {
-    f="$REPO/overlay/usr/share/keel-wordpress/mu-plugins/keel-core-update.php"
+    f="$REPO/packages/keel-wordpress/mu-plugins/keel-core-update.php"
     [ -f "$f" ]
-    code "$REPO/conf.d/main" | grep -qF 'install -D -m 0644 /usr/share/keel-wordpress/mu-plugins/keel-core-update.php'
-    grep -qF '"$WPROOT/wp-content/mu-plugins/keel-core-update.php"' "$REPO/conf.d/main"
+    code "$REPO/conf.d/main" | grep -qx '/usr/lib/keel-wordpress/maintainer links'
     grep -qF "defined('ABSPATH') || exit;" "$f"
     # the build lints every must-use plugin with php -l
     code "$REPO/conf.d/main" | grep -qF '/usr/share/keel-wordpress/mu-plugins/*.php; do'
 }
 
 @test "recipe: the button of wp-admin writes a request and runs nothing" {
-    f="$REPO/overlay/usr/share/keel-wordpress/mu-plugins/keel-core-update.php"
+    f="$REPO/packages/keel-wordpress/mu-plugins/keel-core-update.php"
     # before update-core.php does anything, only for the core actions
     grep -qF "add_action('load-update-core.php', 'keel_core_update_intercept', 1);" "$f"
     grep -qF "array('do-core-upgrade', 'do-core-reinstall')" "$f"
@@ -345,12 +344,12 @@ PY
 }
 
 @test "recipe: WordPress never updates the core in the background" {
-    f="$REPO/overlay/usr/share/keel-wordpress/mu-plugins/keel-core-update.php"
+    f="$REPO/packages/keel-wordpress/mu-plugins/keel-core-update.php"
     grep -qF "add_filter('auto_update_core', '__return_false');" "$f"
 }
 
 @test "recipe: the notice escapes what it shows and is for administrators only" {
-    f="$REPO/overlay/usr/share/keel-wordpress/mu-plugins/keel-core-update.php"
+    f="$REPO/packages/keel-wordpress/mu-plugins/keel-core-update.php"
     grep -qF "add_action('admin_notices', 'keel_core_update_notice');" "$f"
     grep -qF "add_action('network_admin_notices', 'keel_core_update_notice');" "$f"
     grep -qF "array('dashboard', 'dashboard-network', 'update-core', 'update-core-network')" "$f"
@@ -371,16 +370,16 @@ PY
 }
 
 @test "recipe: the path unit starts the executor for the request file" {
-    u="$REPO/overlay/etc/systemd/system"
+    u="$REPO/packages/keel-wordpress/systemd"
     grep -qx 'PathExists=/var/lib/keel-wordpress/requests/core-update.json' "$u/keel-wordpress-update.path"
     grep -qx 'Unit=keel-wordpress-update.service' "$u/keel-wordpress-update.path"
-    grep -qx 'ExecStart=/usr/local/sbin/keel-wordpress-update --request' "$u/keel-wordpress-update.service"
-    grep -qx 'ExecStart=/usr/local/sbin/keel-wordpress-update --minor' "$u/keel-wordpress-update-minor.service"
-    grep -qx 'ExecStart=/usr/local/sbin/keel-wordpress-update --follow' "$u/keel-wordpress-update-follow.service"
+    grep -qx 'ExecStart=/usr/sbin/keel-wordpress-update --request' "$u/keel-wordpress-update.service"
+    grep -qx 'ExecStart=/usr/sbin/keel-wordpress-update --minor' "$u/keel-wordpress-update-minor.service"
+    grep -qx 'ExecStart=/usr/sbin/keel-wordpress-update --follow' "$u/keel-wordpress-update-follow.service"
 }
 
 @test "recipe: the executor units are hardened and use no DynamicUser" {
-    for s in "$REPO"/overlay/etc/systemd/system/keel-wordpress-update*.service; do
+    for s in "$REPO"/packages/keel-wordpress/systemd/keel-wordpress-update*.service; do
         run grep -q DynamicUser <(code "$s")
         [ "$status" -eq 1 ]
         grep -qx 'ProtectSystem=strict' "$s"
@@ -401,16 +400,46 @@ PY
 }
 
 @test "recipe: the maintenance releases are daily at a random time, the replica checks often" {
-    t="$REPO/overlay/etc/systemd/system"
+    t="$REPO/packages/keel-wordpress/systemd"
     grep -qx 'OnCalendar=daily' "$t/keel-wordpress-update-minor.timer"
     grep -qx 'RandomizedDelaySec=6h' "$t/keel-wordpress-update-minor.timer"
     grep -qx 'Persistent=true' "$t/keel-wordpress-update-minor.timer"
     grep -qx 'OnUnitActiveSec=10min' "$t/keel-wordpress-update-follow.timer"
 }
 
-@test "recipe: the executor and its helper are in the image" {
-    [ -x "$REPO/overlay/usr/local/sbin/keel-wordpress-update" ]
-    [ -x "$REPO/overlay/usr/lib/keel-wordpress/update-helper.py" ]
+@test "recipe: the image installs the package keel-wordpress from the Keel archive (decision 0109)" {
+    code "$REPO/plan/main" | grep -qx 'keel-wordpress'
+    code "$REPO/conf.d/main" | grep -qF 'inithooks confconsole keel keel-wordpress'
+    code "$REPO/conf.d/main" | grep -qF "grep -c '^install ok installed\$') -eq 4 ]]"
+    code "$REPO/conf.d/main" | grep -qx '/usr/local/lib/keel-build/keel-project-packages inithooks confconsole keel keel-wordpress'
+    # every must-use plugin is checked as a link after the links are made
+    code "$REPO/conf.d/main" | grep -qF 'is not a link to $plugin'
+}
+
+@test "recipe: the overlay ships no file of the package keel-wordpress" {
+    [ ! -e "$REPO/overlay/usr/local" ]
+    [ ! -e "$REPO/overlay/usr/share/keel-wordpress" ]
+    [ ! -e "$REPO/overlay/usr/share/keel/appliances/wordpress.yaml" ]
+    [ ! -e "$REPO/overlay/usr/lib/keel-wordpress" ]
+    [ ! -e "$REPO/overlay/etc/nginx" ]
+    [ ! -e "$REPO/overlay/etc/coreruleset" ]
+    [ ! -e "$REPO/overlay/etc/cron.d" ]
+    [ ! -e "$REPO/overlay/etc/systemd" ]
+}
+
+@test "recipe: the executor and its helper are in the package" {
+    [ -x "$REPO/packages/keel-wordpress/sbin/keel-wordpress-update" ]
+    [ -x "$REPO/packages/keel-wordpress/lib/update-helper.py" ]
     grep -qF 'HELPER="${KEEL_TEST_HELPER:-/usr/lib/keel-wordpress/update-helper.py}"' \
-        "$REPO/overlay/usr/local/sbin/keel-wordpress-update"
+        "$REPO/packages/keel-wordpress/sbin/keel-wordpress-update"
+}
+
+@test "the recipe links the must-use plugins after it gives the tree to root" {
+    # The helper makes a link only in directories of root that no other
+    # user can write; before the chown to root the tree is the web user's.
+    owner=$(grep -n '^chown -R root:root "$WPROOT"$' "$REPO/conf.d/main" | cut -d: -f1)
+    links=$(grep -n '^/usr/lib/keel-wordpress/maintainer links$' "$REPO/conf.d/main" | cut -d: -f1)
+    [ -n "$owner" ]
+    [ -n "$links" ]
+    [ "$links" -gt "$owner" ]
 }

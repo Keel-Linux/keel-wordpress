@@ -1,0 +1,41 @@
+Source: keel-wordpress
+Section: web
+Priority: optional
+Maintainer: KeelLinux maintainers <admin@keellinux.org>
+Uploaders: Marcos Mendez <mendez.foto@gmail.com>
+Build-Depends:
+ debhelper-compat (= 13),
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Vcs-Git: https://github.com/Keel-Linux/keel-wordpress.git -b master [packages/keel-wordpress]
+Vcs-Browser: https://github.com/Keel-Linux/keel-wordpress/tree/master/packages/keel-wordpress
+
+Package: keel-wordpress
+Architecture: all
+Depends:
+ keel-web (>= 0.4.2),
+ python3,
+ ${misc:Depends},
+Description: Keel WordPress, the files of the WordPress appliance on a node
+ The files that the Keel WordPress appliance runs with, after its first
+ boot (handbook decision 0109). An upgrade of this package brings a fix
+ to every node; before this package, only a new image did.
+ .
+ It ships the commands keel-wp (wp-cli as the web user) and
+ keel-wordpress-update (the root executor of the core updates, handbook
+ decision 0107), with their TurnKey names turnkey-wp and
+ turnkey-wordpress-update; the units of the core updates; the must-use
+ plugins of WordPress; the nginx routes; the Coraza rules; the cron job of
+ WordPress; and the appliance manifest
+ /usr/share/keel/appliances/wordpress.yaml.
+ .
+ The nginx routes, the Coraza rules and the cron job are links in /etc to
+ files in /usr/share/keel-wordpress, not conffiles: a link is never a
+ conffile, so a fix of a rule always arrives. The postinst links the
+ must-use plugins into /var/www/wordpress, moves the copies of an older
+ image out of /usr/local and /etc/systemd/system, runs
+ "keel-wordpress-update --setup" on a configured node and reloads nginx.
+ It restarts no database and no other service of a pair.
+ .
+ WordPress itself and wp-cli are not in this package: the image installs
+ them, and keel-wordpress-update updates the core.

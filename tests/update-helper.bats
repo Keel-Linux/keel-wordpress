@@ -1,12 +1,12 @@
 #!/usr/bin/env bats
-# overlay/usr/lib/keel-wordpress/update-helper.py, the JSON parts of
+# packages/keel-wordpress/lib/update-helper.py, the JSON parts of
 # keel-wordpress-update (decision 0107). Its unit tests are
 # tests/test_update_helper.py (standard library unittest); this file runs
 # them, so CI runs them, and runs the command line as the executor does.
 
 setup() {
     REPO="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
-    HELPER="$REPO/overlay/usr/lib/keel-wordpress/update-helper.py"
+    HELPER="$REPO/packages/keel-wordpress/lib/update-helper.py"
 }
 
 @test "the unit tests of the helper pass" {

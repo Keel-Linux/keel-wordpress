@@ -103,19 +103,6 @@ chown -R "$WEB_USER:$WEB_USER" "$WPROOT"
 # one we pinned, this says the files in it are the ones WordPress published.
 keel-wp core verify-checksums --version="$WP_VERSION"
 
-# The notice of the replica (overlay/usr/share/keel-wordpress/mu-plugins):
-# on the read-only replica of a cloud pair a login cannot be recorded, and
-# the login page says so. A must-use plugin is loaded by WordPress with no
-# activation. It is installed after the checksums of WordPress, which do not
-# cover wp-content.
-install -D -m 0644 /usr/share/keel-wordpress/mu-plugins/keel-replica.php \
-    "$WPROOT/wp-content/mu-plugins/keel-replica.php"
-# The core update of wp-admin (decision 0107 of the handbook): the Update
-# button writes a request into /var/lib/keel-wordpress/requests, and the
-# root units keel-wordpress-update.* do the update. The web user can create
-# a file there and nothing else (0730 root:www-data).
-install -D -m 0644 /usr/share/keel-wordpress/mu-plugins/keel-core-update.php \
-    "$WPROOT/wp-content/mu-plugins/keel-core-update.php"
 install -d -o root -g root -m 0755 /var/lib/keel-wordpress
 install -d -o root -g "$WEB_USER" -m 0730 /var/lib/keel-wordpress/requests
 install -d -o root -g root -m 0700 /var/lib/keel-wordpress/work
@@ -165,6 +152,25 @@ find "$WPROOT" -type f -exec chmod 0644 {} +
 for runtime_dir in uploads cache upgrade upgrade-temp-backup plugins themes languages; do
     install -d -o "$WEB_USER" -g "$WEB_USER" -m 0755 "$WPROOT/wp-content/$runtime_dir"
     chown -R "$WEB_USER:$WEB_USER" "$WPROOT/wp-content/$runtime_dir"
+done
+
+# The must-use plugins of the package keel-wordpress (plan/main; handbook
+# decision 0109), which WordPress loads with no activation: the notice of
+# the replica (on the read-only replica of a cloud pair a login cannot be
+# recorded, and the login page says so) and the core update of wp-admin
+# (decision 0107: the Update button writes a request into
+# /var/lib/keel-wordpress/requests, and the root units
+# keel-wordpress-update.* do the update; the web user can create a file
+# there and nothing else, 0730 root:www-data). Each is a link to the file
+# of the package, so an upgrade of the package changes it on every node.
+# The postinst made no link when the plan installed the package, because
+# WordPress was not unpacked yet; the links are made here, after the
+# ownership above: the helper makes a link only in directories of root
+# that no other user can write.
+/usr/lib/keel-wordpress/maintainer links
+for plugin in /usr/share/keel-wordpress/mu-plugins/*.php; do
+    [ "$(readlink "$WPROOT/wp-content/mu-plugins/${plugin##*/}")" = "$plugin" ] \
+        || fatal "$WPROOT/wp-content/mu-plugins/${plugin##*/} is not a link to $plugin"
 done
 
 # The stack check of lnmp is not part of a WordPress product: its first boot
@@ -230,15 +236,15 @@ apt-get update --error-on=any
 apt-get install -y --only-upgrade \
     -o Dpkg::Options::=--force-confdef \
     -o Dpkg::Options::=--force-confold \
-    inithooks confconsole keel
+    inithooks confconsole keel keel-wordpress
 
 # A half configured package keeps its new version, so check the state too.
-[[ $(dpkg-query -W -f '${Status}\n' inithooks confconsole keel \
-    | grep -c '^install ok installed$') -eq 3 ]]
+[[ $(dpkg-query -W -f '${Status}\n' inithooks confconsole keel keel-wordpress \
+    | grep -c '^install ok installed$') -eq 4 ]]
 
-# Each of the three at the version the Keel archive offers as its
+# Each of the four at the version the Keel archive offers as its
 # candidate, from the suite of the track this build reads.
-/usr/local/lib/keel-build/keel-project-packages inithooks confconsole keel
+/usr/local/lib/keel-build/keel-project-packages inithooks confconsole keel keel-wordpress
 
 # The appliance manifest, validated and resolved along lnmp, web and core on
 # this very tree, so a manifest the booted machine would refuse fails the
@@ -257,7 +263,7 @@ done
 # schema, no credential file.
 /usr/local/lib/keel-build/keel-wordpress-image-check
 rm -rf /usr/local/lib/keel-build
-dpkg-query -W -f '${Package} ${Version} ${Status}\n' inithooks confconsole keel
+dpkg-query -W -f '${Package} ${Version} ${Status}\n' inithooks confconsole keel keel-wordpress
 
 # No build time package source may reach the image, and the apt lists are
 # not shipped.

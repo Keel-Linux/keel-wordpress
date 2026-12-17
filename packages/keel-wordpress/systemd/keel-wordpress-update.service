@@ -1,17 +1,20 @@
-# The daily automatic update of the WordPress core to the latest release of
-# the installed branch (keel-wordpress-update --minor, decision 0107 of the
-# handbook): what WordPress does by default for maintenance and security
-# releases, here as root with the ownership boundary. A new major version
-# is never automatic. On a replica it does nothing.
+# The root executor of a WordPress core update that wp-admin requested
+# (keel-wordpress-update --request, decision 0107 of the handbook). It reads
+# and removes the request, accepts only the latest release or the latest
+# release of the installed branch, saves the database and the core, updates,
+# verifies the checksums, restores the ownership boundary and puts the saved
+# copy back when a step fails. The status goes to
+# /var/lib/keel-wordpress/status.json, which wp-admin shows.
 [Unit]
-Description=Keel: the latest maintenance and security release of the installed WordPress branch
+Description=Keel: WordPress core update requested in wp-admin
+Documentation=man:keel-wordpress-update(8)
 After=mariadb.service network-online.target
 Wants=network-online.target
 ConditionPathExists=/var/www/.keel-wordpress-ready
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/keel-wordpress-update --minor
+ExecStart=/usr/sbin/keel-wordpress-update --request
 TimeoutStartSec=90min
 # The trap of a stopped run puts files back or holds the update, and
 # mails root: room for it before systemd kills the rest.

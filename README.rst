@@ -302,24 +302,83 @@ WordPress keeps the automatic updates of plugins, themes and translations:
 ``AUTOMATIC_UPDATER_DISABLED``. The automatic update of each plugin and
 theme is off until the administrator turns it on in wp-admin.
 
-A node made from an image older than 19.0-28 has none of this. Copy the
-new files from this repository into it as root (``overlay/usr/local/sbin/
-keel-wordpress-update``, ``overlay/usr/lib/keel-wordpress/``,
-``overlay/usr/share/keel-wordpress/mu-plugins/`` and
-``overlay/etc/systemd/system/keel-wordpress-update*``, owned by root), then
-run::
+A node made from an image older than 19.0-28 gets all of this from the
+package ``keel-wordpress`` (see "The package keel-wordpress" below)::
 
-    keel-wordpress-update --setup
+    apt-get update && apt-get install keel-wordpress
 
-Copy ``overlay/etc/cron.d/wordpress-cron`` too, owned by root: the new cron
-job of WordPress waits while an update holds it, and ``--setup`` makes its
-lock. The setup makes the request directory, installs the must-use plugins, removes
+Its postinst runs ``keel-wordpress-update --setup``, which makes the request
+directory and the lock of the cron job, links the must-use plugins, removes
 ``AUTOMATIC_UPDATER_DISABLED`` from ``wp-config.php``, puts the ownership
-boundary back and enables the units. The old ``keel-wordpress-update`` gave
+boundary back and enables the units. The cron job of the package waits while
+an update holds it. The old ``keel-wordpress-update`` gave
 ``wp-content/upgrade-temp-backup`` and all in it to root, and then every
 plugin update of wp-admin fails ("Could not move the old version to the
 upgrade-temp-backup directory"); ``--setup`` removes what root owns there
 (only temporary copies of an update).
+
+The package keel-wordpress
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The files that the appliance runs with after its first boot come from the
+Debian package ``keel-wordpress`` (handbook decision 0109), built from
+``packages/keel-wordpress`` of this repository and published in the Keel
+archive. So ``apt upgrade`` brings a fix to a running node; before, only a new
+image did. The package ships:
+
+- ``keel-wp`` in ``/usr/bin`` and ``keel-wordpress-update`` in ``/usr/sbin``,
+  with the links ``turnkey-wp`` and ``turnkey-wordpress-update``;
+- ``/usr/lib/keel-wordpress/update-helper.py`` and the units
+  ``keel-wordpress-update.*`` in ``/usr/lib/systemd/system``;
+- the must-use plugins in ``/usr/share/keel-wordpress/mu-plugins``;
+- the nginx routes, the Coraza rules and the cron job in
+  ``/usr/share/keel-wordpress``, with links to them in
+  ``/etc/nginx/keel-{default,front,static}.d/60-keel-wordpress.conf``,
+  ``/etc/coreruleset/plugins/keel-wordpress-before.conf`` and
+  ``/etc/cron.d/wordpress-cron``;
+- the appliance manifest ``/usr/share/keel/appliances/wordpress.yaml``.
+
+The files in ``/etc`` are links, not conffiles: an upgrade always replaces
+them, so a fix of a rule always arrives. Do not edit them. To change a route,
+add your own file beside it, for example
+``/etc/nginx/keel-default.d/70-local.conf``.
+
+On an install (not an upgrade), the preinst copies the files of an older image at
+these ``/etc`` paths to ``/var/backups/keel-wordpress`` before dpkg replaces
+them with links, so a local change is not lost. To change a rule or a route
+permanently, add a file of your own or use ``dpkg-divert``.
+
+The postinst (``/usr/lib/keel-wordpress/maintainer configure``):
+
+- moves the copies that an older image put in ``/usr/local/bin`` and
+  ``/usr/local/sbin`` (each time) and in ``/etc/systemd/system`` (on the
+  first install only; a mask stays) to ``/var/backups/keel-wordpress`` when
+  no package owns them, because they come first in ``PATH`` and in the unit
+  search path;
+- makes each file of ``wp-content/mu-plugins`` that the package ships a link
+  to the file of the package, but only when ``/var/www/wordpress``,
+  ``wp-content`` and ``mu-plugins`` are directories of root that no other
+  user can write (after a ``chown -R www-data`` of the site, the web user
+  could otherwise make root follow a link);
+- on the first install on a configured node, runs
+  ``keel-wordpress-update --setup``. An upgrade does not run it, so a unit
+  that the operator disabled or masked stays so;
+- makes ``/var/lib/keel-wordpress/cron.lock`` when it is not there: the cron
+  job runs as the web user under a shared lock on it, and the web user cannot
+  make it;
+- when nginx runs, runs ``nginx -t``, reloads nginx and runs the recheck of
+  the Coraza overlay.
+
+It restarts no database and no other service of a pair. A step that fails is
+a warning, on the terminal and in the system log, and the package is
+configured all the same.
+
+``apt-get remove keel-wordpress`` removes the routes, the rules, the cron job,
+the commands and the units, and the links of the must-use plugins; nginx is
+reloaded. Then ``/`` shows the placeholder page of Keel Web and the pages of
+WordPress answer 404. WordPress, ``wp-config.php``, the database and
+``/var/backups/keel-wordpress`` stay. Install the package again to bring the
+site back. The image never removes the package.
 
 One consequence of the pin worth knowing, because it is a priority that
 downgrades as well as upgrades: an image must not carry a project package that

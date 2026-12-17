@@ -1,10 +1,11 @@
 #!/usr/bin/env bats
 # Unit tests of the two operator commands this appliance writes itself:
 #
-#   overlay/usr/local/bin/keel-wp                 wp-cli as the web user
-#   overlay/usr/local/sbin/keel-wordpress-update  the root executor of the core
-#                                                 updates (its own tests are
-#                                                 tests/core-update.bats)
+#   packages/keel-wordpress/bin/keel-wp      wp-cli as the web user
+#   packages/keel-wordpress/sbin/keel-wordpress-update
+#                                            the root executor of the core
+#                                            updates (its own tests are
+#                                            tests/core-update.bats)
 #
 # and of the compatibility names beside them, `turnkey-wp` and
 # `turnkey-wordpress-update`, which are symlinks to those two (decision 0015).
@@ -23,16 +24,16 @@
 # The symlink is not asserted with `test -L` alone. A link that resolves is not
 # a link that works, and docs/traps.md of the handbook records "asserting a
 # configuration value is not asserting the behaviour it was supposed to
-# produce" as a recurring defect here. So the compatibility name is *run*, and
-# it is run through a copy of the overlay made the way the build makes it
-# (`cp -TdR`, which is what fab-apply-overlay executes).
+# produce" as a recurring defect here. So the compatibility name is *run*.
+# That the package keel-wordpress ships it as a link is asserted on the
+# built package in tests/package.bats.
 
 bats_require_minimum_version 1.5.0
 
 setup() {
     REPO="$BATS_TEST_DIRNAME/.."
-    BIN="$REPO/overlay/usr/local/bin"
-    SBIN="$REPO/overlay/usr/local/sbin"
+    BIN="$REPO/packages/keel-wordpress/bin"
+    SBIN="$REPO/packages/keel-wordpress/sbin"
     WP="$BIN/keel-wp"
     UPDATE="$SBIN/keel-wordpress-update"
 
@@ -211,57 +212,6 @@ _runuser_command() {
     grep -q "^runuser $WEB_USER -s /bin/bash -c " "$CALLS"
     [[ "$(_runuser_command)" == *"--path='$WPROOT'"* ]]
     [[ "$(_runuser_command)" == *"option get siteurl"* ]]
-}
-
-@test "the overlay copy the build makes keeps turnkey-wp a working link" {
-    # cp -TdR is exactly what fab-apply-overlay runs (cmd_apply_overlay in
-    # fab), so this is the build's own copy step and not an imitation of it.
-    # Twice, because the Makefile applies this overlay twice: once through
-    # COMMON_OVERLAYS and once as the product-local ROOT_OVERLAY. A second
-    # copy over an existing link must leave a link and not a copy of its
-    # target.
-    root="$S/root.patched"
-    mkdir -p "$root"
-    cp -TdR "$REPO/overlay" "$root"
-    cp -TdR "$REPO/overlay" "$root"
-    [ -L "$root/usr/local/bin/turnkey-wp" ]
-    [ "$(readlink "$root/usr/local/bin/turnkey-wp")" = keel-wp ]
-    [ -x "$root/usr/local/bin/keel-wp" ]
-    run "$root/usr/local/bin/turnkey-wp" option get siteurl
-    [ "$status" -eq 0 ]
-    [[ "$(_runuser_command)" == *"option get siteurl"* ]]
-}
-
-@test "the overlay copy keeps turnkey-wordpress-update a working link" {
-    root="$S/root.patched"
-    mkdir -p "$root"
-    cp -TdR "$REPO/overlay" "$root"
-    cp -TdR "$REPO/overlay" "$root"
-    [ -L "$root/usr/local/sbin/turnkey-wordpress-update" ]
-    # run under its own name: the refusal names the name that was typed
-    KEEL_TEST_UID=1000 run "$root/usr/local/sbin/turnkey-wordpress-update"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"turnkey-wordpress-update: must run as root"* ]]
-}
-
-@test "it is -L that would flatten the link, and -d is not what prevents it" {
-    # What the overlay step has to avoid is dereferencing. -P is already the
-    # default under -R, so a plain -R keeps the link, and -d only adds
-    # --preserve=links, which is about hard links and does nothing here. That
-    # is asserted rather than left in a comment, because the comment above
-    # says the build's flags are safe and this is the reason they are.
-    plain="$S/plain"; deref="$S/deref"
-    cp -TR "$REPO/overlay" "$plain"
-    cp -TLR "$REPO/overlay" "$deref"
-    # -R without -d: still a link, and still a working command.
-    [ -L "$plain/usr/local/bin/turnkey-wp" ]
-    run "$plain/usr/local/bin/turnkey-wp" core version
-    [ "$status" -eq 0 ]
-    # -L: a second regular file, and the compatibility name stops being a link
-    # to anything. This is the flag that would break the property.
-    [ ! -L "$deref/usr/local/bin/turnkey-wp" ]
-    [ -f "$deref/usr/local/bin/turnkey-wp" ]
-    [ ! -L "$deref/usr/local/sbin/turnkey-wordpress-update" ]
 }
 
 @test "turnkey-wordpress-update refuses a non-root caller under its own name" {
