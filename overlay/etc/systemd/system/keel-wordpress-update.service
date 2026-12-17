@@ -15,6 +15,9 @@ ConditionPathExists=/var/www/.keel-wordpress-ready
 Type=oneshot
 ExecStart=/usr/local/sbin/keel-wordpress-update --request
 TimeoutStartSec=90min
+# The trap of a stopped run puts files back or holds the update, and
+# mails root: room for it before systemd kills the rest.
+TimeoutStopSec=5min
 WorkingDirectory=/
 UMask=0022
 # Root, with only what an update needs (no DynamicUser: a Keel rule).

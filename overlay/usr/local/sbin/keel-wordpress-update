@@ -341,9 +341,20 @@ quiet() {
 
 # unquiet: the cron job of WordPress runs again.
 unquiet() {
-    PHASE=""
     exec 8<&-
     rm -f "$CRON_HOLD"
+}
+
+# ending: the last steps of a run (the maintenance ends, the cron job runs
+# again, the final status) run to their end. A signal now is ignored, also
+# by the commands they start. ended: the run has its result; a signal now
+# only ends it.
+ending() {
+    trap '' TERM INT HUP
+}
+ended() {
+    PHASE=""
+    trap - TERM INT HUP
 }
 
 # db_checksum: one checksum of every table of the database of WordPress.
@@ -390,14 +401,17 @@ back() {
         put_back_database || ok=1
     fi
     put_back_files || ok=1
+    ending
     maintenance_off
     unquiet
     if [ "$ok" -eq 0 ]; then
         status restored "$1" "$2" "$3" "$5 WordPress $1 runs again."
+        ended
         tell "WordPress update $1 -> $2 failed, the saved copy is back"
         return "$RESTORED"
     fi
     status failed "$1" "$2" "$3" "See /var/lib/keel-wordpress/update.log."
+    ended
     tell "WordPress update $1 -> $2 failed and the copy could not be put back"
     return 1
 }
@@ -419,33 +433,39 @@ hold() {
     tell "WordPress update $1 -> $2 needs the administrator: $4"
 }
 
-# end_held MODE: the choice of the administrator for a held update. The
-# status of the result is written before the hold is removed: a signal
-# between them finds the hold and keeps it (see interrupted).
+# end_held MODE: the choice of the administrator for a held update. A
+# signal before its result writes the hold again (see interrupted); the
+# result itself (status, then the hold removed) runs to its end.
 end_held() {
     if [ "$1" = --held-keep ] && [ -e "$HELD_RESTORE" ]; then
         echo "refused: a --held-restore started and did not end, so the database can be only partly put back; run $me --held-restore again"
         return 1
     fi
     if [ "$1" = --held-keep ]; then
+        ending
         maintenance_off
         unquiet
         status kept "$from" "$to" ssh "The administrator kept the site as it is (WordPress $(installed_version))."
         rm -f "$HELD"
+        ended
         tell "the held WordPress update was kept as it is"
         return 0
     fi
     echo "putting the saved database and core files back"
     : > "$HELD_RESTORE"
     if put_back_database && put_back_files; then
+        ending
         maintenance_off
         unquiet
         status restored "$from" "$to" ssh "The administrator put the saved copy back. WordPress $(installed_version) runs again."
-        rm -f "$HELD" "$HELD_RESTORE"
+        rm -f "$HELD_RESTORE"
+        rm -f "$HELD"
+        ended
         tell "the held WordPress update was put back"
         return 0
     fi
-    echo "the saved copy could not be put back; the update stays held"
+    # put_back_files removes .maintenance with the core files: hold again.
+    hold "$from" "$to" ssh "The saved copy could not be put back."
     return 1
 }
 
@@ -468,16 +488,20 @@ update() {
     PHASE=quiet
     maintenance_on
     if ! quiet; then
+        ending
         maintenance_off
         unquiet
         stop "$from" "$to" "$source" "The scheduled tasks of WordPress did not end within $QUIET_WAIT seconds."
+        ended
         return 1
     fi
     # The checksum before the copy: a write after it shows up below.
     if ! before=$(db_checksum) || ! save; then
+        ending
         maintenance_off
         unquiet
         stop "$from" "$to" "$source" "The database and the core files could not be saved, or the database could not be checked."
+        ended
         return 1
     fi
     PHASE=changed
@@ -499,9 +523,11 @@ update() {
         # with old translations works, a site with the old core is the risk.
         web_wp language core update || echo "warning: the core translations were not updated"
         web_wp option update keel_core_version "$to" >/dev/null
+        ending
         maintenance_off
         unquiet
         status "done" "$from" "$to" "$source" ""
+        ended
         tell "WordPress updated from $from to $to ($source)"
         return 0
     fi
@@ -537,8 +563,9 @@ follow() {
     save_core || die "the core files could not be saved; nothing was changed"
     PHASE=follow
     if swap && boundary && php_reload && web_wp core verify-checksums; then
-        PHASE=""
+        ending
         status "done" "$from" "$to" follow ""
+        ended
         return 0
     fi
     follow_back "$from" "$to" ""
@@ -547,15 +574,17 @@ follow() {
 # follow_back FROM TO REASON: the replica puts its saved core files back.
 # Returns RESTORED, or 1 when they could not be put back.
 follow_back() {
-    PHASE=""
-    if rm -rf "${WPROOT:?}/wp-admin" "${WPROOT:?}/wp-includes" \
-        && tar -C "$WPROOT" -xpf "$WORK/saved/core.tar" && boundary && php_reload; then
+    if put_back_files; then
+        ending
         echo "the replica keeps WordPress $1"
         status restored "$1" "$2" follow "${3:+$3 }The replica keeps WordPress $1."
+        ended
         tell "the replica could not take WordPress $2, it keeps $1"
         return "$RESTORED"
     fi
+    ending
     status failed "$1" "$2" follow "See /var/lib/keel-wordpress/update.log."
+    ended
     tell "the replica could not take WordPress $2 and its old core could not be put back"
     return 1
 }
@@ -604,23 +633,25 @@ install -d -m 0700 "$WORK"
 exec 9> "$WORK/lock"
 flock -w 3600 9 || die "another update runs"
 
-# interrupted: TERM (the time limit of a unit), INT or HUP. PHASE tells
-# what the run was doing:
-#   ""      nothing changed yet, or the run ended: exit only
+# interrupted: TERM (the time limit of a unit), INT or HUP. A second
+# signal does not stop it. PHASE tells what the run was doing:
+#   ""      nothing changed yet, or the run has its result: exit only
 #   start   an update before the maintenance: stop, and say so
 #   quiet   the cron job is held, nothing copied: let go, and stop
 #   changed after the copy, Keel does not know what was changed: hold
 #   held    the hold is (being) written: it stays as it is
 #   follow  the replica changes its core files: put the saved ones back
-# For --held-restore and --held-keep, a hold that is still there is
-# written again: the site stays in maintenance for the administrator.
+# For --held-restore and --held-keep, once the choice started (choosing),
+# a hold that is still there is written again: the site stays in
+# maintenance for the administrator. The operator sees it on fd 7.
 # shellcheck disable=SC2317 # called by the trap
 interrupted() {
     local why="was stopped (a time limit or a signal)"
+    trap '' TERM INT HUP
     {
         case "$mode:$PHASE" in
         --held-*)
-            if [ -e "$HELD" ]; then
+            if [ -n "$choosing" ] && [ -e "$HELD" ]; then
                 PHASE=held
                 hold "$from" "$to" ssh "The choice of the administrator $why before it ended."
             fi
@@ -642,10 +673,11 @@ interrupted() {
             ;;
         esac
     } >> "$LOG" 2>&1
-    case "$mode" in --held-*) tr -cd '\11\12\40-\176' < "$LOG" ;; esac
+    case "$mode" in --held-*) tr -cd '\11\12\40-\176' < "$LOG" >&7 ;; esac
     exit 1
 }
-from="" to="" source="" PHASE=""
+from="" to="" source="" PHASE="" choosing=""
+exec 7>&1
 trap interrupted TERM INT HUP
 
 if [ "$mode" = --setup ]; then
@@ -661,6 +693,7 @@ case "$mode" in
     from=$(status_field from) || from=unknown
     to=$(status_field to) || to=unknown
     rc=0
+    choosing=1
     end_held "$mode" >> "$LOG" 2>&1 || rc=$?
     tr -cd '\11\12\40-\176' < "$LOG"
     exit "$rc"
@@ -763,6 +796,8 @@ if [ "$source" = ssh ]; then
 fi
 
 PHASE=start
+# No update is held here, so a marker of an old --held-restore is stale.
+rm -f "$HELD_RESTORE"
 touch "$WORK/last-run"
 rc=0
 update "$from" "$to" "$source" >> "$LOG" 2>&1 || rc=$?

@@ -200,6 +200,7 @@ case "\$*" in
     echo new > "\$path/wp-admin/admin.php"
     printf '<?php\n\$wp_version = %s;\n' "'\$version'" > "\$path/wp-includes/version.php"
     echo new > "\$path/index.php"
+    echo new > "\$path/wp-new-only.php"
     echo stock > "\$path/wp-content/plugins/hello.php"
     ;;
 *"core is-installed --network"*) [ -e "$S/multisite" ] && exit 0; exit 1 ;;
@@ -1193,6 +1194,26 @@ _held() {
     [ "$status" -eq 1 ]
     [ -e "$STATE/work/held" ]
     [ -e "$WPROOT/.maintenance" ]
+    [ -e "$STATE/cron-hold" ]
+    [ "$(_status state)" = held ]
+    [[ "$(_status message)" == *"run keel-wordpress-update --held-restore again"* ]]
+}
+
+@test "a put back that fails after it removed the core files writes the maintenance again" {
+    _held
+    rm -f "$STATE/work/saved/core.tar"
+    run "$UPDATE" --held-restore
+    [ "$status" -eq 1 ]
+    [ -e "$WPROOT/.maintenance" ]
+    [ "$(_status state)" = held ]
+}
+
+@test "a new update removes the marker of an old --held-restore" {
+    mkdir -p "$STATE/work"
+    touch "$STATE/work/held-restore"
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    [ ! -e "$STATE/work/held-restore" ]
 }
 
 @test "--held-keep keeps the site as it is and ends the maintenance" {
@@ -1368,6 +1389,7 @@ _interrupt() {
     [[ "$(_status message)" == *"was stopped"* ]]
     [ "$(_installed)" = 7.1.4 ]
     [ -e "$WPROOT/wp-admin/old-only.php" ]
+    [ ! -e "$WPROOT/wp-new-only.php" ]
     grep -q "could not take WordPress 7.2" "$S/mail"
 }
 
@@ -1380,21 +1402,24 @@ _interrupt() {
     [ "$(_status state)" = held ]
     [[ "$(_status message)" == *"was stopped"*"--held-restore"* ]]
     [ -e "$STATE/work/held" ]
+    [ -e "$STATE/work/held-restore" ]
+    # the operator sees the hold, and the log is not copied into itself
+    grep -q "^held: " "$S/out"
+    [ "$(grep -c "putting the saved database" "$STATE/update.log")" -eq 1 ]
     [ -e "$WPROOT/.maintenance" ]
     [ -e "$STATE/cron-hold" ]
     grep -q "needs the administrator" "$S/mail"
 }
 
-@test "a --held-keep stopped before it removed the hold stays held" {
+@test "a signal while --held-keep writes its result is ignored: the run ends kept" {
     _held
     echo kept > "$S/chown-slow"
     _interrupt --held-keep
-    [ "$(cat "$S/rc")" -ne 0 ]
-    [ "$(_status state)" = held ]
-    [[ "$(_status message)" == *"was stopped"*"--held-keep keeps"* ]]
-    [ -e "$STATE/work/held" ]
-    [ -e "$WPROOT/.maintenance" ]
-    [ -e "$STATE/cron-hold" ]
+    [ ! -e "$S/rc" ]
+    [ "$(_status state)" = kept ]
+    [ ! -e "$STATE/work/held" ]
+    [ ! -e "$WPROOT/.maintenance" ]
+    [ ! -e "$STATE/cron-hold" ]
 }
 
 @test "after a stopped --held-restore, --held-keep is refused and --held-restore ends it" {
