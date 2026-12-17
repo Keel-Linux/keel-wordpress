@@ -359,10 +359,10 @@ _request() {
 @test "everything that loads WordPress runs as the web user" {
     run "$UPDATE"
     [ "$status" -eq 0 ]
-    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages setsid -w $STUBS/wp --path=$WPROOT core update-db\$" "$CALLS"
-    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages setsid -w $STUBS/wp --path=$WPROOT core verify-checksums\$" "$CALLS"
-    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages setsid -w $STUBS/wp --path=$WPROOT language core update\$" "$CALLS"
-    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages setsid -w $STUBS/wp --path=$WPROOT option update keel_core_version 7.2\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages $STUBS/wp --path=$WPROOT core update-db\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages $STUBS/wp --path=$WPROOT core verify-checksums\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages $STUBS/wp --path=$WPROOT language core update\$" "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages $STUBS/wp --path=$WPROOT option update keel_core_version 7.2\$" "$CALLS"
     run ! grep -q "^wp --path=$WPROOT.*--allow-root" "$CALLS"
 }
 
@@ -454,12 +454,13 @@ _request() {
 @test "plugin code runs with no terminal, no environment of root, no lock and a time limit" {
     run "$UPDATE"
     [ "$status" -eq 0 ]
-    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages setsid -w " "$CALLS"
+    grep -q "^runuser -u $WEB_USER -- env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages $STUBS/wp " "$CALLS"
     run ! grep -q "web wp has the lock fd" "$CALLS"
     run ! grep -q "web wp has root's environment" "$CALLS"
     run ! grep -q "^runuser -u $WEB_USER -- $STUBS/wp" "$CALLS"
-    grep -qF 'timeout -k 30 900 runuser -u "$WP_USER" -- \' "$UPDATE"
-    grep -qF 'setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null 7>&- 8>&- 9>&-' "$UPDATE"
+    # a new session as root first: nothing of the web user holds a terminal
+    grep -qF 'setsid -w timeout -k 30 900 runuser -u "$WP_USER" -- \' "$UPDATE"
+    grep -qF '"$WP_CLI" --path="$WPROOT" "$@" < /dev/null 7>&- 8>&- 9>&-' "$UPDATE"
 }
 
 @test "the log shown to the operator has no control characters" {
@@ -1263,13 +1264,22 @@ _held() {
     run ! grep -q 'DROP DATABASE' "$CALLS"
 }
 
-@test "plugin code gets no copy of the standard output of root (fd 7)" {
-    run "$UPDATE"
-    [ "$status" -eq 0 ]
+@test "plugin code gets no fd 7, even when the caller has one open" {
+    "$UPDATE" 7> "$S/fd7" > "$S/out" 2>&1
     grep -q "^wp .*core update-db" "$CALLS"
     run ! grep -q "web wp has fd 7" "$CALLS"
-    KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.2 run "$UPDATE" --follow
+    KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.2 "$UPDATE" --follow 7> "$S/fd7" > "$S/out" 2>&1
     run ! grep -q "web wp has fd 7" "$CALLS"
+}
+
+@test "--held-restore and --held-keep, which open fd 7, run no wp-cli of the web user" {
+    _held
+    run "$UPDATE" --held-restore
+    [ "$status" -eq 0 ]
+    _held
+    run "$UPDATE" --held-keep
+    [ "$status" -eq 0 ]
+    run ! grep -q "^runuser" "$CALLS"
 }
 
 @test "plugin code gets no cron lock" {
@@ -1293,14 +1303,16 @@ _slow() {
 }
 
 # _interrupt: start an update, send it TERM once $S/slow-now exists.
+# The run is in its own process group, and TERM goes to the whole group,
+# as systemd and a Ctrl-C send it: the slow child dies too.
 _interrupt() {
-    "$UPDATE" "$@" > "$S/out" 2>&1 &
+    setsid "$UPDATE" "$@" > "$S/out" 2>&1 &
     local pid=$! i
     for i in $(seq 1 100); do
         [ -e "$S/slow-now" ] && break
         sleep 0.1
     done
-    kill -TERM "$pid"
+    kill -TERM -- "-$pid" 2> /dev/null || kill -TERM "$pid"
     wait "$pid" || echo "$?" > "$S/rc"
 }
 
@@ -1447,5 +1459,30 @@ _interrupt() {
     [ "$status" -eq 0 ]
     [ "$(_status state)" = restored ]
     [ ! -e "$STATE/work/held" ]
+    [ ! -e "$STATE/work/held-restore" ]
+}
+
+@test "a signal while a failed update puts its saved copy back holds it for --held-restore only" {
+    _fail "--path=$WPROOT core verify-checksums"
+    touch "$S/mysql-slow"
+    _interrupt
+    [ "$(cat "$S/rc")" -ne 0 ]
+    [ "$(_status state)" = held ]
+    [[ "$(_status message)" == *"run keel-wordpress-update --held-restore again"* ]]
+    [ -e "$STATE/work/held-restore" ]
+    [ -e "$WPROOT/.maintenance" ]
+    rm -f "$S/mysql-slow"
+    run "$UPDATE" --held-keep
+    [ "$status" -eq 1 ]
+    run "$UPDATE" --held-restore
+    [ "$status" -eq 0 ]
+    [ "$(_status state)" = restored ]
+    [ "$(_installed)" = 7.1.4 ]
+}
+
+@test "a failed update that puts its copy back leaves no marker" {
+    _fail "--path=$WPROOT core verify-checksums"
+    run "$UPDATE"
+    [ "$(_status state)" = restored ]
     [ ! -e "$STATE/work/held-restore" ]
 }

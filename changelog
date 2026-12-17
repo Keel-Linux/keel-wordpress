@@ -6,6 +6,13 @@ keel-wordpress-19.0 (32) keel; urgency=medium
     of control characters. Only --held-restore and --held-keep open it
     now, and they run no code of the web user. wp-cli as the web user
     gets fd 7 closed in any case.
+  * A signal while a failed update puts its saved copy back holds the
+    update for --held-restore only: the put back can be cut in its
+    middle, so --held-keep is refused, as after a stopped --held-restore.
+  * The hold itself ignores a signal, so it is always written whole.
+  * wp-cli of the web user starts in a new session made as root
+    (setsid before runuser): nothing of the web user holds the terminal
+    of root, even for a moment.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Thu, 17 Dec 2026 06:30:00 +0000
 

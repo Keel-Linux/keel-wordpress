@@ -106,10 +106,10 @@ root_wp() {
 # PHP even for the commands that run before WordPress loads), no packages
 # and, from /, no wp-cli.yml of the current directory.
 web_wp() {
-    timeout -k 30 900 runuser -u "$WP_USER" -- \
+    setsid -w timeout -k 30 900 runuser -u "$WP_USER" -- \
         env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www \
         WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages \
-        setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null 7>&- 8>&- 9>&-
+        "$WP_CLI" --path="$WPROOT" "$@" < /dev/null 7>&- 8>&- 9>&-
 }
 
 # is_primary: keel does not call this node a replica and the database
@@ -190,8 +190,9 @@ CRON_HOLD="$STATE/cron-hold"
 CRON_LOCK="$STATE/cron.lock"
 QUIET_WAIT=${KEEL_TEST_QUIET_WAIT:-600}
 HELD="$WORK/held"
-# A --held-restore started: the database can be only partly put back, so
-# only a new --held-restore is safe. Removed with the hold.
+# A put back of the saved copy started (back or --held-restore): the
+# database and the core files can be only partly put back, so only a
+# --held-restore is safe. Removed when the put back ends.
 HELD_RESTORE="$WORK/held-restore"
 # The return code of an update or a follow that put the saved copy back.
 RESTORED=3
@@ -397,10 +398,12 @@ stop() {
 back() {
     local ok=0
     echo "the update failed: putting the saved copy back ($4)"
+    : > "$HELD_RESTORE"
     if [ "$4" = all ]; then
         put_back_database || ok=1
     fi
     put_back_files || ok=1
+    [ "$ok" -eq 0 ] && rm -f "$HELD_RESTORE"
     ending
     maintenance_off
     unquiet
@@ -420,13 +423,15 @@ back() {
 # came after the upgrade, so Keel does not put it back. The site stays in
 # maintenance and the cron job stays held until the administrator decides.
 hold() {
+    # The hold is the last step of the run: written whole, no signal stops it.
+    trap '' TERM INT HUP
     PHASE=held
     : > "$HELD"
     : > "$CRON_HOLD"
     echo "held: $4"
     maintenance_on 2000000000
     if [ -e "$HELD_RESTORE" ]; then
-        status held "$1" "$2" "$3" "$4 The site stays in maintenance. A --held-restore started, so the database can be only partly put back. Over SSH, as root: run keel-wordpress-update --held-restore again. Keel refuses --held-keep now."
+        status held "$1" "$2" "$3" "$4 The site stays in maintenance. A put back of the saved copy started and did not end, so the database and the core files can be only partly put back. Over SSH, as root: run keel-wordpress-update --held-restore again. Keel refuses --held-keep now."
     else
         status held "$1" "$2" "$3" "$4 The site stays in maintenance. Over SSH, as root: keel-wordpress-update --held-restore puts the saved database and core files back (the write is lost); keel-wordpress-update --held-keep keeps the site as it is."
     fi
@@ -454,11 +459,11 @@ end_held() {
     echo "putting the saved database and core files back"
     : > "$HELD_RESTORE"
     if put_back_database && put_back_files; then
+        rm -f "$HELD_RESTORE"
         ending
         maintenance_off
         unquiet
         status restored "$from" "$to" ssh "The administrator put the saved copy back. WordPress $(installed_version) runs again."
-        rm -f "$HELD_RESTORE"
         rm -f "$HELD"
         ended
         tell "the held WordPress update was put back"
