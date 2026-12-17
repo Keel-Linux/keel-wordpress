@@ -217,6 +217,19 @@ reload_web() {
     fi
 }
 
+# cron_lock: the cron job of the package runs as the web user with a
+# shared lock on /var/lib/keel-wordpress/cron.lock, which the core update
+# takes exclusive. The web user cannot make the file in that directory of
+# root, so the job would never run without it. Made on each configure, as
+# --setup and the image do.
+cron_lock() {
+    local dir="$ROOT/var/lib/keel-wordpress"
+    [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
+    [ -e "$dir/cron.lock" ] || [ -L "$dir/cron.lock" ] && return 0
+    install -m 0644 /dev/null "$dir/cron.lock" \
+        || warn "could not make /var/lib/keel-wordpress/cron.lock; the cron job of WordPress does not run"
+}
+
 configure() {
     local first=no
     [ -z "${1:-}" ] && first=yes
@@ -227,6 +240,7 @@ configure() {
         fi
     fi
     links
+    cron_lock
     [ "$first" = yes ] && setup_wordpress
     reload_web
 }

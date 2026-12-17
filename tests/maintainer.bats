@@ -471,3 +471,36 @@ coraza-state recheck" ]
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 }
+
+# --- the lock of the cron job -------------------------------------------------
+
+@test "configure makes the lock of the cron job, which the web user cannot make" {
+    mkdir -p "$R/var/lib/keel-wordpress"
+    run "$MAINT" configure 0.1.0
+    [ "$status" -eq 0 ]
+    [ -f "$R/var/lib/keel-wordpress/cron.lock" ]
+    [ "$(stat -c %a "$R/var/lib/keel-wordpress/cron.lock")" = 644 ]
+}
+
+@test "configure keeps a lock of the cron job that is there" {
+    mkdir -p "$R/var/lib/keel-wordpress"
+    echo held > "$R/var/lib/keel-wordpress/cron.lock"
+    run "$MAINT" configure 0.1.0
+    [ "$status" -eq 0 ]
+    [ "$(cat "$R/var/lib/keel-wordpress/cron.lock")" = held ]
+}
+
+@test "configure makes no lock when WordPress has no state directory" {
+    run "$MAINT" configure 0.1.0
+    [ "$status" -eq 0 ]
+    [ ! -e "$R/var/lib/keel-wordpress" ]
+}
+
+@test "configure: a lock that cannot be made is a warning" {
+    mkdir -p "$R/var/lib/keel-wordpress"
+    chmod 0555 "$R/var/lib/keel-wordpress"
+    run "$MAINT" configure 0.1.0
+    chmod 0755 "$R/var/lib/keel-wordpress"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"could not make /var/lib/keel-wordpress/cron.lock; the cron job of WordPress does not run"* ]]
+}

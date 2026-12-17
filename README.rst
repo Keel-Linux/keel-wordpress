@@ -363,6 +363,9 @@ The postinst (``/usr/lib/keel-wordpress/maintainer configure``):
 - on the first install on a configured node, runs
   ``keel-wordpress-update --setup``. An upgrade does not run it, so a unit
   that the operator disabled or masked stays so;
+- makes ``/var/lib/keel-wordpress/cron.lock`` when it is not there: the cron
+  job runs as the web user under a shared lock on it, and the web user cannot
+  make it;
 - when nginx runs, runs ``nginx -t``, reloads nginx and runs the recheck of
   the Coraza overlay.
 

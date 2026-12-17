@@ -21,5 +21,8 @@ keel-wordpress (0.1.0) trixie; urgency=medium
     that no other user can write, and reloads nginx after nginx -t, then
     runs the recheck of the Coraza overlay. A failure is a warning, also
     in the system log.
+  * The postinst makes /var/lib/keel-wordpress/cron.lock when it is not
+    there: the cron job runs as the web user under a shared lock on it,
+    and the web user cannot make it.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Wed, 16 Dec 2026 17:00:00 +0000
