@@ -283,8 +283,9 @@ before the copy, before the upgrade of the database and after it:
 A run that is stopped (the time limit of the unit, or a signal) after
 the copy of the database is held the same way; before the copy it changes
 nothing. A stopped ``--held-restore`` or ``--held-keep`` keeps the hold.
-After a ``--held-restore`` that did not end, the database can be only
-partly put back: Keel refuses ``--held-keep``, and you run
+After a put back of the saved copy that did not end (a ``--held-restore``,
+or the put back of a failed update), the database and the core files can
+be only partly put back: Keel refuses ``--held-keep``, and you run
 ``--held-restore`` again. A stopped ``--follow`` on the replica puts its
 saved core files back.
 

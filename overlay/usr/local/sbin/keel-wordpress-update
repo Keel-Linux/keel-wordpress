@@ -443,7 +443,7 @@ hold() {
 # result itself (status, then the hold removed) runs to its end.
 end_held() {
     if [ "$1" = --held-keep ] && [ -e "$HELD_RESTORE" ]; then
-        echo "refused: a --held-restore started and did not end, so the database can be only partly put back; run $me --held-restore again"
+        echo "refused: a put back of the saved copy started and did not end, so the database and the core files can be only partly put back; run $me --held-restore again"
         return 1
     fi
     if [ "$1" = --held-keep ]; then
