@@ -159,6 +159,11 @@ status() {
     chmod 0640 "$STATUS"
 }
 
+# status_field NAME: one field of the status.
+status_field() {
+    python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$STATUS" "$1"
+}
+
 # tell SUBJECT: what happened, to syslog and to root's mailbox (the local
 # MTA of decision 0092). The ntfy notice of decision 0085 is not built yet.
 tell() {
@@ -185,6 +190,9 @@ CRON_HOLD="$STATE/cron-hold"
 CRON_LOCK="$STATE/cron.lock"
 QUIET_WAIT=${KEEL_TEST_QUIET_WAIT:-600}
 HELD="$WORK/held"
+# A --held-restore started: the database can be only partly put back, so
+# only a new --held-restore is safe. Removed with the hold.
+HELD_RESTORE="$WORK/held-restore"
 # The return code of an update or a follow that put the saved copy back.
 RESTORED=3
 # The time in .maintenance: WordPress ignores one 10 minutes old, and an
@@ -400,33 +408,40 @@ back() {
 hold() {
     PHASE=held
     : > "$HELD"
+    : > "$CRON_HOLD"
     echo "held: $4"
     maintenance_on 2000000000
-    status held "$1" "$2" "$3" "$4 The site stays in maintenance. Over SSH, as root: keel-wordpress-update --held-restore puts the saved database and core files back (the write is lost); keel-wordpress-update --held-keep keeps the site as it is."
+    if [ -e "$HELD_RESTORE" ]; then
+        status held "$1" "$2" "$3" "$4 The site stays in maintenance. A --held-restore started, so the database can be only partly put back. Over SSH, as root: run keel-wordpress-update --held-restore again. Keel refuses --held-keep now."
+    else
+        status held "$1" "$2" "$3" "$4 The site stays in maintenance. Over SSH, as root: keel-wordpress-update --held-restore puts the saved database and core files back (the write is lost); keel-wordpress-update --held-keep keeps the site as it is."
+    fi
     tell "WordPress update $1 -> $2 needs the administrator: $4"
 }
 
-# end_held MODE: the choice of the administrator for a held update.
+# end_held MODE: the choice of the administrator for a held update. The
+# status of the result is written before the hold is removed: a signal
+# between them finds the hold and keeps it (see interrupted).
 end_held() {
-    local from to
-    from=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["from"])' "$STATUS") \
-        || from=unknown
-    to=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["to"])' "$STATUS") \
-        || to=unknown
+    if [ "$1" = --held-keep ] && [ -e "$HELD_RESTORE" ]; then
+        echo "refused: a --held-restore started and did not end, so the database can be only partly put back; run $me --held-restore again"
+        return 1
+    fi
     if [ "$1" = --held-keep ]; then
         maintenance_off
         unquiet
-        rm -f "$HELD"
         status kept "$from" "$to" ssh "The administrator kept the site as it is (WordPress $(installed_version))."
+        rm -f "$HELD"
         tell "the held WordPress update was kept as it is"
         return 0
     fi
     echo "putting the saved database and core files back"
+    : > "$HELD_RESTORE"
     if put_back_database && put_back_files; then
         maintenance_off
         unquiet
-        rm -f "$HELD"
         status restored "$from" "$to" ssh "The administrator put the saved copy back. WordPress $(installed_version) runs again."
+        rm -f "$HELD" "$HELD_RESTORE"
         tell "the held WordPress update was put back"
         return 0
     fi
@@ -501,7 +516,7 @@ update() {
 # follow: the replica takes the core version the primary recorded. Only
 # files: the database comes from the primary by replication.
 follow() {
-    local from to releases_json
+    local releases_json
     from=$(installed_version)
     # Read by root from the database, not through WordPress: a plugin could
     # print any value. The value itself the web user can also write, so the
@@ -514,24 +529,34 @@ follow() {
     python3 -I "$HELPER" follow-ok "$to" "$from" <<<"$releases_json" \
         || die "the replica does not take WordPress $to"
     echo "the replica follows the primary: WordPress $from to $to"
+    PHASE=start
     if ! fetch "$to"; then
         stop "$from" "$to" follow "The release could not be downloaded or verified."
         return 1
     fi
     save_core || die "the core files could not be saved; nothing was changed"
+    PHASE=follow
     if swap && boundary && php_reload && web_wp core verify-checksums; then
+        PHASE=""
         status "done" "$from" "$to" follow ""
         return 0
     fi
+    follow_back "$from" "$to" ""
+}
+
+# follow_back FROM TO REASON: the replica puts its saved core files back.
+# Returns RESTORED, or 1 when they could not be put back.
+follow_back() {
+    PHASE=""
     if rm -rf "${WPROOT:?}/wp-admin" "${WPROOT:?}/wp-includes" \
         && tar -C "$WPROOT" -xpf "$WORK/saved/core.tar" && boundary && php_reload; then
-        echo "the replica keeps WordPress $from"
-        status restored "$from" "$to" follow "The replica keeps WordPress $from."
-        tell "the replica could not take WordPress $to, it keeps $from"
+        echo "the replica keeps WordPress $1"
+        status restored "$1" "$2" follow "${3:+$3 }The replica keeps WordPress $1."
+        tell "the replica could not take WordPress $2, it keeps $1"
         return "$RESTORED"
     fi
-    status failed "$from" "$to" follow "See /var/lib/keel-wordpress/update.log."
-    tell "the replica could not take WordPress $to and its old core could not be put back"
+    status failed "$1" "$2" follow "See /var/lib/keel-wordpress/update.log."
+    tell "the replica could not take WordPress $2 and its old core could not be put back"
     return 1
 }
 
@@ -579,6 +604,50 @@ install -d -m 0700 "$WORK"
 exec 9> "$WORK/lock"
 flock -w 3600 9 || die "another update runs"
 
+# interrupted: TERM (the time limit of a unit), INT or HUP. PHASE tells
+# what the run was doing:
+#   ""      nothing changed yet, or the run ended: exit only
+#   start   an update before the maintenance: stop, and say so
+#   quiet   the cron job is held, nothing copied: let go, and stop
+#   changed after the copy, Keel does not know what was changed: hold
+#   held    the hold is (being) written: it stays as it is
+#   follow  the replica changes its core files: put the saved ones back
+# For --held-restore and --held-keep, a hold that is still there is
+# written again: the site stays in maintenance for the administrator.
+# shellcheck disable=SC2317 # called by the trap
+interrupted() {
+    local why="was stopped (a time limit or a signal)"
+    {
+        case "$mode:$PHASE" in
+        --held-*)
+            if [ -e "$HELD" ]; then
+                PHASE=held
+                hold "$from" "$to" ssh "The choice of the administrator $why before it ended."
+            fi
+            ;;
+        *:held | *:) ;;
+        *:changed)
+            hold "$from" "$to" "$source" "The update $why after the copy of the database, and Keel does not know what was changed."
+            ;;
+        *:quiet)
+            maintenance_off
+            unquiet
+            stop "$from" "$to" "$source" "The update $why."
+            ;;
+        *:follow)
+            follow_back "$from" "$to" "The update $why." || true
+            ;;
+        *)
+            stop "$from" "$to" "$source" "The update $why."
+            ;;
+        esac
+    } >> "$LOG" 2>&1
+    case "$mode" in --held-*) tr -cd '\11\12\40-\176' < "$LOG" ;; esac
+    exit 1
+}
+from="" to="" source="" PHASE=""
+trap interrupted TERM INT HUP
+
 if [ "$mode" = --setup ]; then
     setup
     echo "$me: set up; the units are enabled: $UNITS"
@@ -589,6 +658,8 @@ case "$mode" in
 --held-restore | --held-keep)
     [ -e "$HELD" ] || die "no update is held"
     : > "$LOG"
+    from=$(status_field from) || from=unknown
+    to=$(status_field to) || to=unknown
     rc=0
     end_held "$mode" >> "$LOG" 2>&1 || rc=$?
     tr -cd '\11\12\40-\176' < "$LOG"
@@ -621,6 +692,7 @@ fi
 
 if [ "$mode" = --follow ]; then
     is_primary && exit 0
+    source=follow
     : > "$LOG"
     rc=0
     follow >> "$LOG" 2>&1 || rc=$?
@@ -689,34 +761,8 @@ fi
 if [ "$source" = ssh ]; then
     echo "$me: updating WordPress $from to $to; the log is $LOG"
 fi
-# interrupted: TERM (the time limit of the unit), INT or HUP during the
-# update. Before the copy nothing was changed: let go, and say so. After
-# it, Keel does not know what was changed: hold, for the administrator.
-# shellcheck disable=SC2317 # called by the trap
-interrupted() {
-    {
-        case "$PHASE" in
-        held)
-            # The hold is (being) written: it stays as it is.
-            ;;
-        changed)
-            hold "$from" "$to" "$source" "The update was stopped (a time limit or a signal) after the copy of the database, and Keel does not know what was changed."
-            ;;
-        quiet)
-            maintenance_off
-            unquiet
-            stop "$from" "$to" "$source" "The update was stopped (a time limit or a signal)."
-            ;;
-        *)
-            stop "$from" "$to" "$source" "The update was stopped (a time limit or a signal)."
-            ;;
-        esac
-    } >> "$LOG" 2>&1
-    exit 1
-}
-PHASE=""
-trap interrupted TERM INT HUP
 
+PHASE=start
 touch "$WORK/last-run"
 rc=0
 update "$from" "$to" "$source" >> "$LOG" 2>&1 || rc=$?

@@ -57,9 +57,19 @@ EOF
 
     STUBS="$S/bin"
     mkdir -p "$STUBS"
-    for name in chown logger; do
-        _stub "$name"
-    done
+    _stub logger
+    # chown: logged; it sleeps when the status it is called for holds the
+    # state of $S/chown-slow (a signal then lands inside that step).
+    cat > "$STUBS/chown" <<EOF
+#!/bin/bash
+echo "chown \$*" >> "$CALLS"
+slow=\$(cat "$S/chown-slow" 2>/dev/null || true)
+if [ -n "\$slow" ] && [[ "\$*" == *status.json ]] && grep -q "\"state\": \"\$slow\"" "$STATE/status.json"; then
+    touch "$S/slow-now"
+    sleep 30
+fi
+exit 0
+EOF
     cat > "$STUBS/systemctl" <<EOF
 #!/bin/bash
 echo "systemctl \$*" >> "$CALLS"
@@ -121,6 +131,10 @@ if [[ "\$*" == *"@@global.read_only"* ]]; then
     exit 0
 fi
 echo "mysql \$*" >> "$CALLS"
+if [ -e "$S/mysql-slow" ]; then
+    touch "$S/slow-now"
+    sleep 30
+fi
 cat > "$S/restored.sql"
 exit \${KEEL_TEST_MYSQL_CODE:-0}
 EOF
@@ -138,6 +152,11 @@ EOF
 echo "sendmail \$*" >> "$CALLS"
 cat >> "$S/mail"
 if [ -e "$S/mail-slow" ] && grep -q "needs the administrator" "$S/mail"; then
+    touch "$S/slow-now"
+    sleep 30
+fi
+pattern=\$(cat "$S/mail-slow-pattern" 2>/dev/null || true)
+if [ -n "\$pattern" ] && [[ "\$(cat "$S/mail")" == \$pattern ]]; then
     touch "$S/slow-now"
     sleep 30
 fi
@@ -1329,4 +1348,69 @@ _interrupt() {
     [ "$(_status state)" = held ]
     [ -e "$STATE/work/held" ]
     [ -e "$WPROOT/.maintenance" ]
+}
+
+# --- a stopped --follow, --held-restore or --held-keep ---------------------------
+
+@test "a --follow stopped while it downloads the release changes nothing" {
+    _slow "*core download*"
+    KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.2 _interrupt --follow
+    [ "$(cat "$S/rc")" -ne 0 ]
+    [ "$(_status state)" = stopped ]
+    [ "$(_installed)" = 7.1.4 ]
+}
+
+@test "a --follow stopped after the new core is in place puts the old core back" {
+    _slow "--path=$WPROOT core verify-checksums"
+    KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.2 _interrupt --follow
+    [ "$(cat "$S/rc")" -ne 0 ]
+    [ "$(_status state)" = restored ]
+    [[ "$(_status message)" == *"was stopped"* ]]
+    [ "$(_installed)" = 7.1.4 ]
+    [ -e "$WPROOT/wp-admin/old-only.php" ]
+    grep -q "could not take WordPress 7.2" "$S/mail"
+}
+
+@test "a --held-restore stopped while it loads the database stays held" {
+    _held
+    touch "$S/mysql-slow"
+    rm -f "$S/mail"
+    _interrupt --held-restore
+    [ "$(cat "$S/rc")" -ne 0 ]
+    [ "$(_status state)" = held ]
+    [[ "$(_status message)" == *"was stopped"*"--held-restore"* ]]
+    [ -e "$STATE/work/held" ]
+    [ -e "$WPROOT/.maintenance" ]
+    [ -e "$STATE/cron-hold" ]
+    grep -q "needs the administrator" "$S/mail"
+}
+
+@test "a --held-keep stopped before it removed the hold stays held" {
+    _held
+    echo kept > "$S/chown-slow"
+    _interrupt --held-keep
+    [ "$(cat "$S/rc")" -ne 0 ]
+    [ "$(_status state)" = held ]
+    [[ "$(_status message)" == *"was stopped"*"--held-keep keeps"* ]]
+    [ -e "$STATE/work/held" ]
+    [ -e "$WPROOT/.maintenance" ]
+    [ -e "$STATE/cron-hold" ]
+}
+
+@test "after a stopped --held-restore, --held-keep is refused and --held-restore ends it" {
+    _held
+    touch "$S/mysql-slow"
+    _interrupt --held-restore
+    [[ "$(_status message)" == *"run keel-wordpress-update --held-restore again"* ]]
+    rm -f "$S/mysql-slow"
+    run "$UPDATE" --held-keep
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"--held-restore again"* ]]
+    [ "$(_status state)" = held ]
+    [ -e "$STATE/work/held" ]
+    run "$UPDATE" --held-restore
+    [ "$status" -eq 0 ]
+    [ "$(_status state)" = restored ]
+    [ ! -e "$STATE/work/held" ]
+    [ ! -e "$STATE/work/held-restore" ]
 }
