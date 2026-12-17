@@ -109,7 +109,7 @@ web_wp() {
     timeout -k 30 900 runuser -u "$WP_USER" -- \
         env -i -C / PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/www \
         WP_CLI_CONFIG_PATH=/dev/null WP_CLI_PACKAGES_DIR=/nonexistent/keel-wp-cli-packages \
-        setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null 8>&- 9>&-
+        setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null 7>&- 8>&- 9>&-
 }
 
 # is_primary: keel does not call this node a replica and the database
@@ -643,7 +643,8 @@ flock -w 3600 9 || die "another update runs"
 #   follow  the replica changes its core files: put the saved ones back
 # For --held-restore and --held-keep, once the choice started (choosing),
 # a hold that is still there is written again: the site stays in
-# maintenance for the administrator. The operator sees it on fd 7.
+# maintenance for the administrator. The operator sees it on fd 7, which
+# only these two modes open: no code of the web user runs in them.
 # shellcheck disable=SC2317 # called by the trap
 interrupted() {
     local why="was stopped (a time limit or a signal)"
@@ -673,11 +674,10 @@ interrupted() {
             ;;
         esac
     } >> "$LOG" 2>&1
-    case "$mode" in --held-*) tr -cd '\11\12\40-\176' < "$LOG" >&7 ;; esac
+    [ -z "$choosing" ] || tr -cd '\11\12\40-\176' < "$LOG" >&7
     exit 1
 }
 from="" to="" source="" PHASE="" choosing=""
-exec 7>&1
 trap interrupted TERM INT HUP
 
 if [ "$mode" = --setup ]; then
@@ -693,6 +693,7 @@ case "$mode" in
     from=$(status_field from) || from=unknown
     to=$(status_field to) || to=unknown
     rc=0
+    exec 7>&1
     choosing=1
     end_held "$mode" >> "$LOG" 2>&1 || rc=$?
     tr -cd '\11\12\40-\176' < "$LOG"

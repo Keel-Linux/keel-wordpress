@@ -176,6 +176,7 @@ if [[ " \$* " != *" --allow-root "* ]]; then
 fi
 if [[ " \$* " != *" --allow-root "* ]]; then
     [ -e /proc/self/fd/8 ] && echo "web wp has the cron lock fd" >> "$CALLS"
+    [ -e /proc/self/fd/7 ] && echo "web wp has fd 7" >> "$CALLS"
     echo "web wp config=\${WP_CLI_CONFIG_PATH-unset} packages=\${WP_CLI_PACKAGES_DIR-unset} cwd=\$PWD" >> "$CALLS"
 fi
 slow=\$(cat "$S/wp-slow" 2>/dev/null || true)
@@ -458,7 +459,7 @@ _request() {
     run ! grep -q "web wp has root's environment" "$CALLS"
     run ! grep -q "^runuser -u $WEB_USER -- $STUBS/wp" "$CALLS"
     grep -qF 'timeout -k 30 900 runuser -u "$WP_USER" -- \' "$UPDATE"
-    grep -qF 'setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null 8>&- 9>&-' "$UPDATE"
+    grep -qF 'setsid -w "$WP_CLI" --path="$WPROOT" "$@" < /dev/null 7>&- 8>&- 9>&-' "$UPDATE"
 }
 
 @test "the log shown to the operator has no control characters" {
@@ -1260,6 +1261,15 @@ _held() {
     run "$UPDATE"
     [ "$(_status state)" = stopped ]
     run ! grep -q 'DROP DATABASE' "$CALLS"
+}
+
+@test "plugin code gets no copy of the standard output of root (fd 7)" {
+    run "$UPDATE"
+    [ "$status" -eq 0 ]
+    grep -q "^wp .*core update-db" "$CALLS"
+    run ! grep -q "web wp has fd 7" "$CALLS"
+    KEEL_TEST_READ_ONLY=1 KEEL_TEST_PRIMARY_VERSION=7.2 run "$UPDATE" --follow
+    run ! grep -q "web wp has fd 7" "$CALLS"
 }
 
 @test "plugin code gets no cron lock" {
